@@ -1,0 +1,47 @@
+# Credentials and local configuration
+.env
+.env.*
+!.env.example
+*cookie*
+*secret*
+
+# Local data, media, models and reference projects
+data/
+asr/
+Folo/
+ocr_tools/
+tools/
+*.db
+*.sqlite
+*.sqlite3
+media/
+downloads/
+
+# Isolated workspaces and execution artifacts
+.worktrees/
+.superpowers/
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+.venv*/
+htmlcov/
+.coverage
+
+# Node and browser tests
+node_modules/
+dist/
+build/
+coverage/
+playwright-report/
+test-results/
+
+# Logs and editor files
+*.log
+.vscode/
+.idea/
+.DS_Store
