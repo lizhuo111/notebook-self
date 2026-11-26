@@ -1,0 +1,356 @@
+from __future__ import annotations
+
+import hashlib
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from uuid import UUID
+
+from sqlalchemy import func, or_, select
+from sqlalchemy.orm import Session, sessionmaker
+
+from src.adapters.sources.base import DiscoveryItem, SourceAdapter, SourceProfile
+from src.adapters.sources.registry import SourceRegistry, default_registry
+from src.db.base import utcnow
+from src.db.models import Content, Job, LibraryItem, Source, Subscription, User
+from src.db.session import SessionLocal
+from src.jobs.scheduler import Scheduler
+from src.jobs.service import JobService, sanitize_error
+from src.schemas.auth import Principal
+from src.schemas.sources import SourceView
+
+
+class SourceNotFoundError(LookupError):
+    pass
+
+
+@dataclass()
+class DiscoveryResult:
+    processable: list[Content] = field(default_factory=list)
+    unavailable: dict[str, str] = field(default_factory=dict)
+    download_jobs: list[Job] = field(default_factory=list)
+
+
+class SourceService:
+    def __init__(
+        self,
+        session_factory: sessionmaker[Session] = SessionLocal,
+        registry: SourceRegistry | None = None,
+        job_service: JobService | None = None,
+    ):
+        self.session_factory = session_factory
+        self.registry = registry or default_registry()
+        self.job_service = job_service or JobService(session_factory)
+
+    @staticmethod
+    def _source_values(profile: SourceProfile) -> dict:
+        return {
+            "platform": profile.platform,
+            "external_id": profile.external_id,
+            "canonical_url": profile.canonical_url,
+            "name": profile.name,
+            "avatar_url": profile.avatar_url,
+            "visibility": "public",
+            "extra_metadata": profile.metadata,
+        }
+
+    def _get_or_create_source(self, session: Session, profile: SourceProfile) -> Source:
+        source = session.scalar(
+            select(Source).where(
+                Source.platform == profile.platform,
+                Source.external_id == profile.external_id,
+                Source.visibility == "public",
+            )
+        )
+        if source is None:
+            source = Source(**self._source_values(profile))
+            session.add(source)
+            session.flush()
+        else:
+            source.canonical_url = profile.canonical_url
+            source.name = profile.name
+            source.avatar_url = profile.avatar_url
+        return source
+
+    def subscribe(self, principal: Principal, url: str, group_name: str = "默认") -> Subscription:
+        subscription, _ = self.subscribe_with_job(principal, url, group_name)
+        return subscription
+
+    def subscribe_with_job(self, principal: Principal, url: str, group_name: str = "默认") -> tuple[Subscription, Job]:
+        adapter = self.registry.for_url(url)
+        profile = adapter.profile(url)
+        with self.session_factory() as session:
+            source = self._get_or_create_source(session, profile)
+            subscription = session.scalar(
+                select(Subscription).where(
+                    Subscription.user_id == principal.user_id,
+                    Subscription.source_id == source.id,
+                )
+            )
+            created = subscription is None
+            if created:
+                subscription = Subscription(
+                    user_id=principal.user_id,
+                    source_id=source.id,
+                    group_name=group_name,
+                    subscribed_at=utcnow(),
+                )
+                session.add(subscription)
+            else:
+                subscription.group_name = group_name
+            session.commit()
+        job = self.job_service.enqueue(
+            principal,
+            "discover",
+            f"discover:{subscription.id}:initial" if created else f"manual-discover:{subscription.id}:resubscribe",
+            subscription_id=subscription.id,
+            payload={"initial": created},
+        )
+        return subscription, job
+
+    def _profile_for_item(self, adapter: SourceAdapter, item: DiscoveryItem) -> SourceProfile:
+        metadata = item.metadata
+        return SourceProfile(
+            platform=adapter.platform,
+            external_id=str(metadata.get("channel_id") or f"manual:{adapter.platform}"),
+            name=metadata.get("channel") or "未识别博主",
+            canonical_url=metadata.get("channel_url") or item.canonical_url,
+        )
+
+    def _upsert_content(self, session: Session, source: Source, item: DiscoveryItem, now: datetime) -> Content:
+        identity = or_(
+            Content.external_id == item.external_id,
+            Content.canonical_url == item.canonical_url,
+        )
+        content = session.scalar(
+            select(Content).where(
+                Content.platform == source.platform,
+                Content.visibility == "public",
+                identity,
+            )
+        )
+        if content is None:
+            identity = f"{source.platform}:{item.external_id or item.canonical_url}"
+            content = Content(
+                source_id=source.id,
+                platform=source.platform,
+                external_id=item.external_id,
+                canonical_url=item.canonical_url,
+                imported_at=now,
+                content_hash=hashlib.sha256(identity.encode("utf-8")).hexdigest(),
+                visibility="public",
+            )
+            session.add(content)
+        content.title = item.title
+        content.content_type = item.content_type
+        content.canonical_url = item.canonical_url or content.canonical_url
+        content.published_at = item.published_at
+        content.published_at_estimated = item.published_at is None
+        content.duration_ms = item.duration_ms
+        content.availability = item.availability
+        content.availability_reason = item.availability_reason
+        content.extra_metadata = item.metadata
+        session.flush()
+        return content
+
+    @staticmethod
+    def _ensure_library_item(session: Session, principal: Principal, content: Content, now: datetime) -> None:
+        membership = session.scalar(
+            select(LibraryItem).where(
+                LibraryItem.user_id == principal.user_id,
+                LibraryItem.content_id == content.id,
+            )
+        )
+        if membership is None:
+            session.add(LibraryItem(user_id=principal.user_id, content_id=content.id, added_at=now))
+
+    def _store_item(
+        self,
+        principal: Principal,
+        adapter: SourceAdapter,
+        source: Source | None,
+        item: DiscoveryItem,
+        now: datetime,
+    ) -> tuple[Content, Job | None]:
+        with self.session_factory() as session:
+            if source is None:
+                profile = self._profile_for_item(adapter, item)
+                source = self._get_or_create_source(session, profile)
+            else:
+                source = session.get(Source, source.id)
+            content = self._upsert_content(session, source, item, now)
+            self._ensure_library_item(session, principal, content, now)
+            session.commit()
+        job = None
+        if content.availability == "available":
+            job = self.job_service.enqueue(
+                principal,
+                "download",
+                f"download:{content.id}",
+                content_id=content.id,
+            )
+        return content, job
+
+    def import_video(self, principal: Principal, url: str) -> Content:
+        adapter = self.registry.for_url(url)
+        item = adapter.video(url)
+        content, _ = self._store_item(principal, adapter, None, item, utcnow())
+        return content
+
+    def discover_subscription(self, subscription_id: UUID, now: datetime) -> DiscoveryResult:
+        with self.session_factory() as session:
+            row = session.execute(
+                select(Subscription, Source, User)
+                .join(Source, Source.id == Subscription.source_id)
+                .join(User, User.id == Subscription.user_id)
+                .where(Subscription.id == subscription_id)
+            ).one_or_none()
+            if row is None:
+                raise SourceNotFoundError("订阅不存在")
+            subscription, source, user = row
+            adapter = self.registry.for_platform(source.platform)
+            sync_state = subscription.sync_cursor or {}
+            last_published_at = (
+                datetime.fromisoformat(sync_state["last_published_at"])
+                if sync_state.get("last_published_at")
+                else None
+            )
+            since = subscription.subscribed_at - timedelta(days=365)
+            if last_published_at is not None:
+                since = max(since, last_published_at)
+            cursor = sync_state.get("next_cursor")
+            principal = Principal(user_id=user.id, display_name=user.display_name)
+        result = DiscoveryResult()
+        seen_cursors = set()
+        latest_published_at = last_published_at
+        try:
+            while True:
+                page = adapter.discover(source, since, cursor=cursor)
+                for item in page.items:
+                    if item.published_at is not None:
+                        latest_published_at = max(
+                            (value for value in (latest_published_at, item.published_at) if value is not None),
+                            default=None,
+                        )
+                    if item.published_at is not None and item.published_at < since:
+                        continue
+                    if item.published_at is None and item.availability == "available":
+                        item.availability = "unknown_date"
+                        item.availability_reason = "缺少精确发布时间，不能安全应用 365 天边界"
+                    content, job = self._store_item(principal, adapter, source, item, now)
+                    if job is not None:
+                        result.processable.append(content)
+                        result.download_jobs.append(job)
+                    else:
+                        result.unavailable[item.external_id] = item.availability
+                next_cursor = page.next_cursor
+                if next_cursor is None or next_cursor == cursor or next_cursor in seen_cursors:
+                    cursor = next_cursor
+                    break
+                seen_cursors.add(next_cursor)
+                cursor = next_cursor
+        except Exception as error:
+            with self.session_factory() as session:
+                subscription = session.get(Subscription, subscription_id)
+                subscription.last_error = sanitize_error(error)
+                session.commit()
+            raise
+        with self.session_factory() as session:
+            subscription = session.get(Subscription, subscription_id)
+            subscription.sync_cursor = {
+                "next_cursor": cursor,
+                "last_published_at": latest_published_at.isoformat() if latest_published_at else None,
+            }
+            subscription.last_synced_at = now
+            subscription.last_error = None
+            session.commit()
+        return result
+
+    def _view(self, session: Session, subscription: Subscription, source: Source) -> SourceView:
+        unread_count = session.scalar(
+            select(func.count(LibraryItem.id))
+            .join(Content, Content.id == LibraryItem.content_id)
+            .where(
+                LibraryItem.user_id == subscription.user_id,
+                LibraryItem.read_at.is_(None),
+                Content.source_id == source.id,
+                or_(Content.visibility == "public", Content.owner_user_id == subscription.user_id),
+            )
+        )
+        failed_job = session.scalar(
+            select(Job)
+            .where(Job.subscription_id == subscription.id, Job.status == "failed")
+            .order_by(Job.created_at.desc())
+            .limit(1)
+        )
+        return SourceView(
+            source_id=source.id,
+            subscription_id=subscription.id,
+            platform=source.platform,
+            name=source.name,
+            alias=subscription.alias,
+            group_name=subscription.group_name,
+            enabled=subscription.enabled,
+            canonical_url=source.canonical_url,
+            unread_count=unread_count or 0,
+            last_error=failed_job.last_error if failed_job else subscription.last_error,
+            last_synced_at=subscription.last_synced_at,
+        )
+
+    def list_sources(self, principal: Principal) -> list[SourceView]:
+        with self.session_factory() as session:
+            rows = session.execute(
+                select(Subscription, Source)
+                .join(Source, Source.id == Subscription.source_id)
+                .where(Subscription.user_id == principal.user_id)
+                .order_by(Subscription.group_name, Source.name)
+            ).all()
+            return [self._view(session, subscription, source) for subscription, source in rows]
+
+    def update_subscription(
+        self,
+        principal: Principal,
+        subscription_id: UUID,
+        *,
+        group_name: str | None = None,
+        alias: str | None = None,
+        enabled: bool | None = None,
+    ) -> SourceView:
+        with self.session_factory() as session:
+            row = session.execute(
+                select(Subscription, Source)
+                .join(Source, Source.id == Subscription.source_id)
+                .where(
+                    Subscription.id == subscription_id,
+                    Subscription.user_id == principal.user_id,
+                )
+            ).one_or_none()
+            if row is None:
+                raise SourceNotFoundError("订阅不存在")
+            subscription, source = row
+            if group_name is not None:
+                subscription.group_name = group_name
+            if alias is not None:
+                subscription.alias = alias or None
+            if enabled is not None:
+                subscription.enabled = enabled
+            session.commit()
+            return self._view(session, subscription, source)
+
+    def sync_subscription(
+        self,
+        principal: Principal,
+        subscription_id: UUID,
+        *,
+        request_id: str | None = None,
+    ) -> Job:
+        with self.session_factory() as session:
+            exists = session.scalar(
+                select(Subscription.id).where(
+                    Subscription.id == subscription_id,
+                    Subscription.user_id == principal.user_id,
+                )
+            )
+        if not exists:
+            raise SourceNotFoundError("订阅不存在")
+        scheduler = Scheduler(self.session_factory, job_service=self.job_service)
+        return scheduler.enqueue_manual(subscription_id, utcnow(), request_id=request_id)
