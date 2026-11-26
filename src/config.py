@@ -1,17 +1,71 @@
-import os
-from dotenv import load_dotenv
+from functools import lru_cache
+from pathlib import Path
+from uuid import UUID
 
-load_dotenv()
+from pydantic import Field, SecretStr, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+LOCAL_USER_ID = UUID("00000000-0000-0000-0000-000000000001")
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore", case_sensitive=False)
+
+    database_url: str = "sqlite:///data/insights.db"
+    host: str = "127.0.0.1"
+    port: int = 8765
+    timezone: str = "Asia/Shanghai"
+    local_mode: bool = True
+    local_user_id: UUID = LOCAL_USER_ID
+    local_user_name: str = "Local User"
+
+    openai_api_key: SecretStr | None = None
+    openai_base_url: str = "https://api.openai.com/v1"
+    llm_model: str = "gpt-4o-mini"
+    asr_model: str = "whisper-1"
+    asr_provider: str = "local"
+    local_asr_concurrency: int = 1
+    cloud_asr_concurrency: int = 2
+    chunk_size: int = 24000
+    funasr_root: Path = Path("asr")
+
+    data_dir: Path = Path("data")
+    audio_dir: Path = Path("data/audio")
+    media_dir: Path = Path("data/media")
+    cleanup_media_after_transcribe: bool = True
+
+    page_size: int = 50
+    job_lease_seconds: int = 300
+    job_heartbeat_seconds: int = 60
+    scheduler_hour: int = 7
+    scheduler_minute: int = 0
+    scheduler_poll_seconds: int = Field(default=60, ge=1)
+
+    @model_validator(mode="after")
+    def require_loopback_without_authentication(self):
+        if self.host not in {"127.0.0.1", "localhost", "::1"}:
+            raise ValueError("Non-loopback binding requires a real authentication and security configuration")
+        return self
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
+
 
 class Config:
-    OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
-    OPENAI_BASE_URL = os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1")
-    LLM_MODEL = os.getenv("LLM_MODEL", "gpt-4o-mini")
-    ASR_MODEL = os.getenv("ASR_MODEL", "whisper-1")
-    DATA_DIR = os.getenv("DATA_DIR", "data")
-    AUDIO_DIR = os.getenv("AUDIO_DIR", "data/audio")
+    _settings = get_settings()
+    OPENAI_API_KEY = _settings.openai_api_key.get_secret_value() if _settings.openai_api_key else None
+    OPENAI_BASE_URL = _settings.openai_base_url
+    LLM_MODEL = _settings.llm_model
+    ASR_MODEL = _settings.asr_model
+    DATA_DIR = str(_settings.data_dir)
+    AUDIO_DIR = str(_settings.audio_dir)
 
     @classmethod
     def init_dirs(cls):
-        os.makedirs(cls.DATA_DIR, exist_ok=True)
-        os.makedirs(cls.AUDIO_DIR, exist_ok=True)
+        settings = get_settings()
+        settings.data_dir.mkdir(parents=True, exist_ok=True)
+        settings.audio_dir.mkdir(parents=True, exist_ok=True)
+        settings.media_dir.mkdir(parents=True, exist_ok=True)
