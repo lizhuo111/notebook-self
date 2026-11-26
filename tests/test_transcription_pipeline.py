@@ -1,0 +1,107 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from sqlalchemy import select
+from sqlalchemy.orm import sessionmaker
+
+from src.adapters.asr.base import TimestampUnavailableError, TranscriptResult, TranscriptSegmentInput
+from src.adapters.asr.registry import ASRRegistry
+from src.adapters.sources.registry import SourceRegistry
+from src.adapters.storage.local import LocalMediaStore
+from src.jobs.service import JobService
+from src.jobs.worker import Worker
+from src.pipeline.download import DownloadHandler
+from src.pipeline.transcribe import TranscribeHandler
+from src.services.media import MediaService
+from src.services.transcripts import TranscriptionService
+from tests.source_fakes import FakeSourceAdapter
+
+
+class FakeASR:
+    def __init__(self, fail=False):
+        self.fail = fail
+        self.calls = 0
+
+    def transcribe(self, audio_path: Path, *, language=None):
+        self.calls += 1
+        if self.fail:
+            raise TimestampUnavailableError("云端没有返回时间段")
+        assert audio_path.read_bytes() == b"fake-audio"
+        return TranscriptResult(
+            text="第一段\n第二段",
+            segments=[
+                TranscriptSegmentInput(index=0, start_ms=0, end_ms=1000, text="第一段"),
+                TranscriptSegmentInput(index=1, start_ms=1000, end_ms=2000, text="第二段"),
+            ],
+            provider="fake",
+            model="fake-model",
+            language="zh",
+        )
+
+
+@pytest.fixture()
+def pipeline(engine, principal_factory, content_factory, tmp_path):
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    principal = principal_factory()
+    adapter = FakeSourceAdapter()
+    content = content_factory(visibility="public", canonical_url="https://www.youtube.com/watch?v=video-1")
+    from src.db.models import LibraryItem
+
+    with factory() as session:
+        session.add(LibraryItem(user_id=principal.user_id, content_id=content.id))
+        session.commit()
+    jobs = JobService(factory)
+    store = LocalMediaStore(tmp_path / "media")
+    media = MediaService(factory, SourceRegistry([adapter]), store, jobs)
+    asr = FakeASR()
+    transcripts = TranscriptionService(factory, store, ASRRegistry({"local": asr}), jobs, cleanup_media=True)
+    worker = Worker(jobs, heartbeat_interval=3600)
+    handlers = {"download": DownloadHandler(media), "transcribe": TranscribeHandler(transcripts)}
+    return factory, principal, content, jobs, store, transcripts, worker, handlers, asr
+
+
+def test_download_transcribe_analyze_chain_and_cleanup(pipeline):
+    factory, principal, content, jobs, store, transcripts, worker, handlers, asr = pipeline
+    jobs.enqueue(principal, "download", f"download:{content.id}", content_id=content.id)
+
+    assert worker.run_once(handlers) is True
+    assert worker.run_once(handlers) is True
+
+    from src.db.models import Job, MediaAsset, Transcript
+
+    with factory() as session:
+        saved = session.scalar(select(Transcript).where(Transcript.content_id == content.id))
+        assert saved.text == "第一段\n第二段"
+        assert [(item.index, item.start_ms, item.end_ms) for item in saved.segments] == [(0, 0, 1000), (1, 1000, 2000)]
+        assert session.query(MediaAsset).count() == 0
+        statuses = {job.kind: job.status for job in session.scalars(select(Job)).all()}
+        assert statuses == {"download": "succeeded", "transcribe": "succeeded", "analyze": "queued"}
+    assert asr.calls == 1
+    assert list(store.root.rglob("*.m4a")) == []
+    assert transcripts.transcribe_content(content.id, user_id=principal.user_id).text == "第一段\n第二段"
+    assert asr.calls == 1
+
+
+def test_missing_timestamps_preserves_media_and_does_not_enqueue_analysis(pipeline):
+    factory, principal, content, jobs, store, transcripts, worker, handlers, asr = pipeline
+    asr.fail = True
+    jobs.enqueue(principal, "download", f"download:{content.id}", content_id=content.id)
+    worker.run_once(handlers)
+
+    worker.run_once(handlers)
+
+    from src.db.models import Job, MediaAsset, Transcript
+
+    with factory() as session:
+        asset = session.scalar(select(MediaAsset).where(MediaAsset.content_id == content.id))
+        assert asset is not None
+        with store.open(asset.storage_key) as audio:
+            assert audio.read() == b"fake-audio"
+        assert session.scalar(select(Transcript).where(Transcript.content_id == content.id)) is None
+        failed = session.scalar(select(Job).where(Job.kind == "transcribe"))
+        assert failed.status == "queued"
+        assert failed.attempt == 1
+        assert "时间段" in failed.last_error
+        assert session.scalar(select(Job).where(Job.kind == "analyze")) is None

@@ -6,11 +6,11 @@
 *secret*
 
 # Local data, media, models and reference projects
-data/
-asr/
-Folo/
-ocr_tools/
-tools/
+/data/
+/asr/
+/Folo/
+/ocr_tools/
+/tools/
 *.db
 *.sqlite
 *.sqlite3
