@@ -1,0 +1,206 @@
+from __future__ import annotations
+
+import re
+from datetime import datetime, timedelta
+from uuid import UUID, uuid4
+
+from sqlalchemy import and_, or_, select, update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session, sessionmaker
+
+from src.db.base import utcnow
+from src.db.models import Job
+from src.db.session import SessionLocal
+from src.jobs.types import JobLeaseError
+from src.schemas.auth import Principal
+
+
+BACKOFF_MINUTES = (1, 5, 15)
+
+
+def sanitize_error(error: BaseException | str) -> str:
+    text = str(error) or error.__class__.__name__ if isinstance(error, BaseException) else str(error)
+    text = re.sub(
+        r"(?i)\b(cookie|set-cookie|authorization)\s*:\s*[^\r\n]+",
+        lambda match: f"{match.group(1)}: [redacted]",
+        text,
+    )
+    text = re.sub(
+        r"(?i)\b(api[_-]?key|token|password|secret)(\s*[:=]\s*)(?:Bearer\s+)?([^\s,;]+)",
+        lambda match: f"{match.group(1)}{match.group(2)}[redacted]",
+        text,
+    )
+    return text[:2000]
+
+
+class JobService:
+    def __init__(self, session_factory: sessionmaker[Session] = SessionLocal, lease_seconds: int = 300):
+        self.session_factory = session_factory
+        self.lease_seconds = lease_seconds
+
+    def enqueue(
+        self,
+        principal: Principal,
+        kind: str,
+        idempotency_key: str,
+        *,
+        content_id: UUID | None = None,
+        subscription_id: UUID | None = None,
+        payload: dict | None = None,
+        run_after: datetime | None = None,
+    ) -> Job:
+        with self.session_factory() as session:
+            existing = session.scalar(
+                select(Job).where(
+                    Job.user_id == principal.user_id,
+                    Job.idempotency_key == idempotency_key,
+                )
+            )
+            if existing is not None:
+                return existing
+            job = Job(
+                user_id=principal.user_id,
+                kind=kind,
+                idempotency_key=idempotency_key,
+                content_id=content_id,
+                subscription_id=subscription_id,
+                payload=payload or {},
+                run_after=run_after or utcnow(),
+            )
+            session.add(job)
+            try:
+                session.commit()
+            except IntegrityError:
+                session.rollback()
+                return session.scalar(
+                    select(Job).where(
+                        Job.user_id == principal.user_id,
+                        Job.idempotency_key == idempotency_key,
+                    )
+                )
+            return job
+
+    @staticmethod
+    def _claimable(now: datetime):
+        return and_(
+            Job.run_after <= now,
+            or_(
+                Job.status == "queued",
+                and_(Job.status == "running", Job.lease_expires_at < now),
+            ),
+        )
+
+    def claim(self, worker_id: UUID | str, now: datetime, kinds: list[str] | None = None) -> Job | None:
+        worker_key = str(worker_id)
+        while True:
+            with self.session_factory() as session:
+                filters = [self._claimable(now)]
+                if kinds is not None:
+                    filters.append(Job.kind.in_(kinds))
+                job_id = session.scalar(
+                    select(Job.id).where(*filters).order_by(Job.run_after, Job.created_at).limit(1)
+                )
+                if job_id is None:
+                    return None
+                result = session.execute(
+                    update(Job)
+                    .where(Job.id == job_id, *filters)
+                    .values(
+                        status="running",
+                        lease_owner=worker_key,
+                        lease_expires_at=now + timedelta(seconds=self.lease_seconds),
+                        heartbeat_at=now,
+                        attempt=Job.attempt + 1,
+                        last_error=None,
+                    )
+                )
+                if result.rowcount != 1:
+                    session.rollback()
+                    continue
+                session.commit()
+                return session.get(Job, job_id)
+
+    def heartbeat(self, job_id: UUID, worker_id: UUID | str, now: datetime) -> None:
+        with self.session_factory() as session:
+            result = session.execute(
+                update(Job)
+                .where(
+                    Job.id == job_id,
+                    Job.status == "running",
+                    Job.lease_owner == str(worker_id),
+                )
+                .values(
+                    heartbeat_at=now,
+                    lease_expires_at=now + timedelta(seconds=self.lease_seconds),
+                )
+            )
+            if result.rowcount != 1:
+                session.rollback()
+                raise JobLeaseError("Job lease is no longer owned by this worker")
+            session.commit()
+
+    def succeed(self, job_id: UUID, worker_id: UUID | str) -> None:
+        with self.session_factory() as session:
+            result = session.execute(
+                update(Job)
+                .where(
+                    Job.id == job_id,
+                    Job.status == "running",
+                    Job.lease_owner == str(worker_id),
+                )
+                .values(status="succeeded", lease_owner=None, lease_expires_at=None, last_error=None)
+            )
+            if result.rowcount != 1:
+                session.rollback()
+                raise JobLeaseError("Job cannot be completed without its active lease")
+            session.commit()
+
+    def fail(
+        self,
+        job_id: UUID,
+        worker_id: UUID | str,
+        error: BaseException | str,
+        now: datetime,
+    ) -> Job:
+        with self.session_factory() as session:
+            job = session.scalar(
+                select(Job).where(
+                    Job.id == job_id,
+                    Job.status == "running",
+                    Job.lease_owner == str(worker_id),
+                )
+            )
+            if job is None:
+                raise JobLeaseError("Job cannot fail without its active lease")
+            job.last_failed_at = now
+            job.last_error = sanitize_error(error)
+            job.lease_owner = None
+            job.lease_expires_at = None
+            if job.attempt <= len(BACKOFF_MINUTES):
+                job.status = "queued"
+                job.run_after = now + timedelta(minutes=BACKOFF_MINUTES[job.attempt - 1])
+            else:
+                job.status = "failed"
+            session.commit()
+            return job
+
+    def retry(self, principal: Principal, job_id: UUID) -> Job:
+        with self.session_factory() as session:
+            job = session.scalar(
+                select(Job).where(
+                    Job.id == job_id,
+                    Job.user_id == principal.user_id,
+                    Job.status == "failed",
+                )
+            )
+            if job is None:
+                raise ValueError("Only a failed job owned by the current user can be retried")
+            job.status = "queued"
+            job.attempt = 0
+            job.run_after = utcnow()
+            job.last_error = None
+            job.last_failed_at = None
+            job.lease_owner = None
+            job.lease_expires_at = None
+            session.commit()
+            return job
