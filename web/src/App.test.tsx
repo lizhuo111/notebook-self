@@ -40,6 +40,13 @@ beforeEach(() => {
     if (String(input).endsWith("/sources")) {
       return new Response(JSON.stringify(sources), { status: 200 });
     }
+    if (String(input).includes("/briefs/")) {
+      return new Response(JSON.stringify({
+        id: null, brief_date: "2026-11-26", status: "ready", summary: "", highlights: [],
+        content_ids: [], content_count: 0, interpretation_count: 0, prediction_count: 0,
+        is_stale: false, generated_at: null,
+      }), { status: 200 });
+    }
     return new Response(JSON.stringify({ items: [], next_cursor: null }), { status: 200 });
   }));
 });

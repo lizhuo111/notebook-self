@@ -143,6 +143,20 @@ export interface Job {
   updated_at: string;
 }
 
+export interface ImportedContent {
+  id: string;
+  source_id: string;
+  title: string;
+  canonical_url: string;
+  visibility: string;
+}
+
+export interface WechatImportResult {
+  url: string;
+  content: ImportedContent | null;
+  error: string | null;
+}
+
 export interface ViewpointComparison {
   current: Viewpoint;
   previous: Viewpoint;

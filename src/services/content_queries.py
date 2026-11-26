@@ -310,6 +310,10 @@ class ContentQueryService:
             payload={"force": force},
         )
 
+    def get_job(self, principal: Principal, job_id: UUID) -> Job | None:
+        with self.session_factory() as session:
+            return session.scalar(select(Job).where(Job.id == job_id, Job.user_id == principal.user_id))
+
     def list_jobs(self, principal: Principal, status: JobStatus | None = None, limit: int = 50) -> list[Job]:
         if not 1 <= limit <= 100:
             raise ValueError("任务数量必须在 1 到 100 之间")

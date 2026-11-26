@@ -99,3 +99,18 @@ def test_content_api_does_not_expose_private_content_to_other_user(
     assert client.post(f"/api/v1/contents/{private.id}/read").status_code == 404
     assert client.get("/api/v1/contents").json()["items"] == []
     assert client.get("/api/v1/jobs").json() == []
+
+
+def test_job_detail_is_scoped_to_current_user(content_client, user_factory):
+    client, principal, _, _ = content_client
+    job_id = client.get("/api/v1/jobs").json()[0]["id"]
+
+    detail = client.get(f"/api/v1/jobs/{job_id}")
+
+    assert detail.status_code == 200
+    assert detail.json()["id"] == job_id
+    other = user_factory("Second")
+    client.app.dependency_overrides[get_current_principal] = lambda: Principal(
+        user_id=other.id, display_name=other.display_name
+    )
+    assert client.get(f"/api/v1/jobs/{job_id}").status_code == 404

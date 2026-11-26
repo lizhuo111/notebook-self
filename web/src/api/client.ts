@@ -3,9 +3,12 @@ import type {
   ContentDetail,
   ContentFilters,
   ContentPage,
+  ImportedContent,
   Job,
   JobStatus,
   Source,
+  ViewpointComparison,
+  WechatImportResult,
 } from "./types";
 
 const API_ROOT = "/api/v1";
@@ -73,4 +76,20 @@ export const apiClient = {
   getBrief: (date: string) => apiRequest<Brief>(`/briefs/${encodeURIComponent(date)}`),
   refreshBrief: (date: string) => post<Job>(`/briefs/${encodeURIComponent(date)}/refresh`),
   listJobs: (status?: JobStatus) => apiRequest<Job[]>(`/jobs${status ? `?status=${status}` : ""}`),
+  getJob: (jobId: string) => apiRequest<Job>(`/jobs/${encodeURIComponent(jobId)}`),
+  getComparison: (viewpointId: string) =>
+    apiRequest<ViewpointComparison | null>(`/viewpoints/${encodeURIComponent(viewpointId)}/compare`),
+  subscribeSource: (url: string, groupName: string) =>
+    post<{ source_id: string; subscription_id: string; discovery_job_id: string }>("/sources", { url, group_name: groupName }),
+  updateSubscription: (subscriptionId: string, update: { alias?: string | null; group_name?: string; enabled?: boolean }) =>
+    apiRequest<Source>(`/subscriptions/${encodeURIComponent(subscriptionId)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(update),
+    }),
+  syncSubscription: (subscriptionId: string) =>
+    post<Pick<Job, "id" | "kind" | "status">>(`/subscriptions/${encodeURIComponent(subscriptionId)}/sync`, {}),
+  importVideo: (url: string) => post<ImportedContent>("/imports/video", { url }),
+  importWechat: (urls: string[]) => post<WechatImportResult[]>("/imports/wechat", { urls }),
+  importLocal: (body: FormData) => apiRequest<ImportedContent>("/imports/local", { method: "POST", body }),
 };

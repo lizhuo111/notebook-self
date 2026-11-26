@@ -2,20 +2,40 @@ import { useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 
 import { useSources } from "../api/hooks";
+import { BloggerTimeline } from "../components/BloggerTimeline";
+import { ContentTimeline } from "../components/ContentTimeline";
+import { DailyBrief } from "../components/DailyBrief";
+import { ImportDialog } from "../components/ImportDialog";
+import { SourceManager } from "../components/SourceManager";
 import { SourceSidebar } from "../components/SourceSidebar";
+import { useBrief } from "../hooks/useBrief";
+import { useContents } from "../hooks/useContents";
 import { workspacePath } from "../routes";
 
 export function WorkspacePage() {
   const { sourceId, contentId } = useParams();
   const navigate = useNavigate();
-  const { sources, loading, error, reload } = useSources();
+  const { sources, loading: sourcesLoading, error: sourcesError, reload } = useSources();
+  const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Shanghai" });
+  const briefState = useBrief(today);
+  const contentState = useContents(sourceId);
   const [navigationOpen, setNavigationOpen] = useState(false);
   const [detailOpen, setDetailOpen] = useState(false);
+  const [managerOpen, setManagerOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
   const selectedSource = sources.find((source) => source.source_id === sourceId);
 
   function selectSource(nextSourceId?: string) {
     navigate(workspacePath(nextSourceId));
     setNavigationOpen(false);
+  }
+
+  function selectContent(nextContentId: string, viewpointId?: string) {
+    navigate({
+      pathname: workspacePath(sourceId, nextContentId),
+      search: viewpointId ? `?viewpoint=${encodeURIComponent(viewpointId)}` : "",
+    });
+    setDetailOpen(true);
   }
 
   return (
@@ -26,71 +46,62 @@ export function WorkspacePage() {
           <div><h1>政经观点</h1><p>个人研究台</p></div>
         </div>
         <div className="header-actions">
-          <button type="button" className="text-button">添加来源</button>
+          <button type="button" className="text-button" onClick={() => setManagerOpen(true)}>添加来源</button>
+          <button type="button" className="text-button" onClick={() => setImportOpen(true)}>导入内容</button>
           <button type="button" className="text-button">同步状态</button>
           <button
-            type="button"
-            className="text-button navigation-toggle"
-            aria-expanded={navigationOpen}
-            aria-controls="source-navigation"
+            type="button" className="text-button navigation-toggle"
+            aria-expanded={navigationOpen} aria-controls="source-navigation"
             onClick={() => setNavigationOpen((value) => !value)}
           >我的关注</button>
           <button
-            type="button"
-            className="text-button detail-toggle"
-            aria-expanded={detailOpen}
-            aria-controls="content-detail"
+            type="button" className="text-button detail-toggle"
+            aria-expanded={detailOpen} aria-controls="content-detail"
             onClick={() => setDetailOpen((value) => !value)}
           >观点详情</button>
         </div>
       </header>
       <div className="workspace-grid">
-        <aside
-          id="source-navigation"
-          className={`source-pane ${navigationOpen ? "pane-open" : ""}`}
-          aria-label="来源导航"
-        >
+        <aside id="source-navigation" className={`source-pane ${navigationOpen ? "pane-open" : ""}`} aria-label="来源导航">
           <SourceSidebar
-            sources={sources}
-            selectedSourceId={sourceId}
-            loading={loading}
-            error={error}
-            onSelect={selectSource}
-            onRetry={reload}
+            sources={sources} selectedSourceId={sourceId} loading={sourcesLoading}
+            error={sourcesError} onSelect={selectSource} onRetry={reload}
           />
+          <button type="button" className="text-button manage-sources" onClick={() => setManagerOpen(true)}>管理来源与分组</button>
         </aside>
         <main className="timeline-pane">
-          {sourceId ? (
+          {sourceId && selectedSource ? (
+            <BloggerTimeline
+              {...contentState} source={selectedSource} selectedId={contentId} onSelect={selectContent}
+            />
+          ) : sourceId ? (
             <section data-testid="blogger-timeline" aria-label="博主历史">
-              <div className="pane-heading">
-                <div><p className="eyebrow">博主历史</p><h2>{selectedSource?.alias || selectedSource?.name || "正在加载博主…"}</h2></div>
-              </div>
-              <p className="state-message">暂无内容，完成同步后将在这里按时间展示观点。</p>
+              <p className="state-message" role="status">{sourcesLoading ? "正在加载博主…" : "该来源不在当前用户的订阅中"}</p>
             </section>
           ) : (
             <section data-testid="all-updates" aria-label="全部更新">
-              <div className="brief-placeholder">
-                <p className="eyebrow">今日简报</p>
-                <p className="muted">简报与有来源的重点将在这里展示。</p>
-              </div>
-              <div className="pane-heading"><h2>内容时间线</h2><span className="muted">最新优先</span></div>
-              <p className="state-message">暂无内容，添加来源或导入一篇文章开始研究。</p>
+              <DailyBrief
+                {...briefState} onRefresh={briefState.refresh} onSelect={selectContent}
+                sourceNames={Object.fromEntries(contentState.items.map((item) => [item.id, item.source_name]))}
+              />
+              <ContentTimeline {...contentState} selectedId={contentId} onSelect={selectContent} />
             </section>
           )}
         </main>
-        <aside
-          id="content-detail"
-          className={`detail-pane ${detailOpen ? "pane-open" : ""}`}
-          aria-label="观点详情"
-        >
+        <aside id="content-detail" className={`detail-pane ${detailOpen ? "pane-open" : ""}`} aria-label="观点详情">
           <p className="eyebrow">观点与证据</p>
           <h2>{contentId ? "正在加载内容…" : "选择一条内容"}</h2>
-          <p className="state-message">
-            {contentId ? "内容详情将在加载后显示。" : "查看 AI 归纳、原始出处和可定位的原文证据。"}
-          </p>
+          {contentId ? <div data-testid={`content-detail-${contentId}`}><p className="state-message">内容详情将在加载后显示。</p></div> : (
+            <p className="state-message">查看 AI 归纳、原始出处和可定位的原文证据。</p>
+          )}
         </aside>
       </div>
       <footer className="app-footer">AI 归纳仅供研究，不代表事实结论或投资建议。</footer>
+      {managerOpen && <SourceManager sources={sources} onClose={() => setManagerOpen(false)} onChanged={reload} />}
+      {importOpen && <ImportDialog onClose={() => setImportOpen(false)} onImported={() => {
+        reload();
+        contentState.reload();
+      }} />}
     </div>
   );
 }
