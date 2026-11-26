@@ -16,7 +16,7 @@ def invalidate_for_content(session: Session, user_id: UUID, content_id: UUID) ->
     if content is None:
         return
     published_at = content.published_at
-    if content.published_at_estimated:
+    if published_at is None and content.published_at_estimated:
         published_at = content.imported_at
     if published_at is None:
         return

@@ -24,6 +24,10 @@ pytestmark = [
 ]
 
 
+def real_content_path(content_id: UUID | str, viewpoint_id: UUID | str) -> str:
+    return f"/timeline/all/content/{content_id}?viewpoint={viewpoint_id}"
+
+
 def require_inputs(settings: Settings):
     names = ("REAL_CHANNEL_URL", "REAL_VIDEO_URL", "REAL_WECHAT_URL")
     missing = [name for name in names if not os.environ.get(name)]
@@ -121,7 +125,7 @@ def test_real_subscription_video_article_and_edit_recovery(tmp_path, browser_pag
 
         selected = video["viewpoints"][0]
         with LiveServer(services) as server:
-            browser_page.goto(f"{server.url}/contents/{video_id}?viewpoint={selected['id']}")
+            browser_page.goto(f"{server.url}{real_content_path(video_id, selected['id'])}")
             expect(browser_page.locator(f"#viewpoint-{selected['id']}")).to_be_visible()
             browser_page.get_by_role("button", name="编辑观点").click()
             browser_page.get_by_label("观点陈述").fill("人工复核：真实来源验收。")

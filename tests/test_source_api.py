@@ -62,3 +62,23 @@ def test_invalid_source_url_returns_400(client):
 
     assert response.status_code == 400
     assert "不支持" in response.json()["detail"]
+
+
+def test_platform_failures_return_actionable_http_errors(client):
+    from src.adapters.sources.base import SourceFetchError, SourceUnavailableError
+
+    def failed_profile(url):
+        raise SourceFetchError("平台暂时不可用，请稍后重试或改用手动导入")
+
+    client.adapter.profile = failed_profile
+    response = client.post("/api/v1/sources", json={"url": "https://www.youtube.com/@macro"})
+    assert response.status_code == 502
+    assert "手动导入" in response.json()["detail"]
+
+    def unavailable_video(url):
+        raise SourceUnavailableError("内容不可用或需要授权；可改用手动导入")
+
+    client.adapter.video = unavailable_video
+    response = client.post("/api/v1/imports/video", json={"url": "https://youtu.be/single"})
+    assert response.status_code == 422
+    assert "手动导入" in response.json()["detail"]

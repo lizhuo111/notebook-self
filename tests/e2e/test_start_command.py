@@ -44,7 +44,7 @@ def test_real_start_command_serves_frontend_and_runs_worker(tmp_path):
                 if process.poll() is not None:
                     break
                 try:
-                    if httpx.get(f"{url}/api/v1/health", timeout=0.3).json() == {"status": "ok"}:
+                    if httpx.get(f"{url}/api/v1/health", timeout=0.3).json().get("status") == "ok":
                         break
                 except (httpx.HTTPError, ValueError):
                     time.sleep(0.1)
@@ -54,6 +54,9 @@ def test_real_start_command_serves_frontend_and_runs_worker(tmp_path):
             homepage = httpx.get(url, timeout=5)
             homepage.raise_for_status()
             assert '<div id="root"></div>' in homepage.text
+            health = httpx.get(f"{url}/api/v1/health", timeout=5).json()
+            assert {"general", "transcribe-1", "scheduler"} <= health["workers"].keys()
+            assert all(state["running"] for state in health["workers"].values())
             queued = httpx.post(f"{url}/api/v1/briefs/2026-11-26/refresh", timeout=5)
             queued.raise_for_status()
             job_id = queued.json()["id"]

@@ -29,18 +29,75 @@ def prepare_database(settings: Settings) -> None:
     command.upgrade(config, "head")
 
 
-def run_worker_loop(worker: Worker, handlers: dict[str, JobHandler], stop_event: Event) -> None:
-    while not stop_event.is_set():
-        if not worker.run_once(handlers):
-            stop_event.wait(0.25)
+def run_worker_loop(
+    worker: Worker,
+    handlers: dict[str, JobHandler],
+    stop_event: Event,
+    *,
+    kinds: list[str] | None = None,
+    exclude_kinds: set[str] | None = None,
+    health=None,
+    name: str = "general",
+    retry_seconds: float = 1,
+) -> None:
+    if health is not None:
+        health.start(name)
+    try:
+        while not stop_event.is_set():
+            try:
+                if not worker.run_once(handlers, kinds=kinds, exclude_kinds=exclude_kinds):
+                    stop_event.wait(0.25)
+            except Exception as error:
+                if health is not None:
+                    health.record_error(name, error)
+                stop_event.wait(retry_seconds)
+    finally:
+        if health is not None:
+            health.stop(name)
 
 
-def run_scheduler_loop(scheduler: Scheduler, stop_event: Event, poll_seconds: float) -> None:
+def run_scheduler_loop(
+    scheduler: Scheduler,
+    stop_event: Event,
+    poll_seconds: float,
+    *,
+    health=None,
+    retry_seconds: float = 1,
+) -> None:
     from src.db.base import utcnow
 
-    while not stop_event.is_set():
-        scheduler.enqueue_due(utcnow())
-        stop_event.wait(poll_seconds)
+    if health is not None:
+        health.start("scheduler")
+    try:
+        while not stop_event.is_set():
+            try:
+                scheduler.enqueue_due(utcnow())
+                stop_event.wait(poll_seconds)
+            except Exception as error:
+                if health is not None:
+                    health.record_error("scheduler", error)
+                stop_event.wait(retry_seconds)
+    finally:
+        if health is not None:
+            health.stop("scheduler")
+
+
+def build_worker_threads(services: ApplicationServices, stop_event: Event, worker_runner: Callable) -> list[Thread]:
+    threads = [Thread(
+        target=worker_runner,
+        args=(services.worker, services.handlers, stop_event),
+        kwargs={"exclude_kinds": {"transcribe"}, "health": services.health, "name": "general"},
+        name="insights-general",
+    )]
+    count = services.settings.cloud_asr_concurrency if services.settings.asr_provider != "local" else 1
+    for index in range(count):
+        threads.append(Thread(
+            target=worker_runner,
+            args=(services.worker, services.handlers, stop_event),
+            kwargs={"kinds": ["transcribe"], "health": services.health, "name": f"transcribe-{index + 1}"},
+            name=f"insights-transcribe-{index + 1}",
+        ))
+    return threads
 
 
 def drain_jobs(services: ApplicationServices) -> None:
@@ -67,24 +124,21 @@ def start_application(
 
     app = create_app(services=services)
     server = server_factory(app, settings.host, settings.port)
-    worker_thread = Thread(
-        target=worker_runner,
-        args=(services.worker, services.handlers, stop_event),
-        name="insights-worker",
-    )
+    worker_threads = build_worker_threads(services, stop_event, worker_runner)
     scheduler_thread = Thread(
         target=scheduler_runner,
         args=(services.scheduler, stop_event, settings.scheduler_poll_seconds),
+        kwargs={"health": services.health},
         name="insights-scheduler",
     )
-    worker_thread.start()
-    scheduler_thread.start()
+    for thread in [*worker_threads, scheduler_thread]:
+        thread.start()
     try:
         server.run()
     finally:
         stop_event.set()
-        worker_thread.join(timeout=5)
-        scheduler_thread.join(timeout=5)
+        for thread in [*worker_threads, scheduler_thread]:
+            thread.join(timeout=5)
         services.close()
 
 
@@ -92,11 +146,18 @@ def worker_command(settings: Settings) -> None:
     prepare_database(settings)
     services = build_services(settings=settings)
     stop_event = Event()
+    threads = build_worker_threads(services, stop_event, run_worker_loop)
+    for thread in threads:
+        thread.start()
     try:
-        run_worker_loop(services.worker, services.handlers, stop_event)
+        while not stop_event.wait(0.5):
+            pass
     except KeyboardInterrupt:
         stop_event.set()
     finally:
+        stop_event.set()
+        for thread in threads:
+            thread.join(timeout=5)
         services.close()
 
 

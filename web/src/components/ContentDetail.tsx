@@ -9,7 +9,7 @@ import { ViewpointList } from "./ViewpointList";
 type DetailTab = "viewpoints" | "summary" | "source";
 
 function evidenceChoices(content: ContentDetailData): Evidence[] {
-  if (content.transcript) {
+  if (content.transcript && content.transcript.segments.length > 0) {
     return content.transcript.segments.map((segment) => ({
       id: segment.id,
       evidence_key: `segment:${segment.index}`,

@@ -8,6 +8,18 @@ from typing import Any, Protocol
 from src.db.models import Content, Source
 
 
+class SourceError(RuntimeError):
+    status_code = 502
+
+
+class SourceFetchError(SourceError):
+    pass
+
+
+class SourceUnavailableError(SourceError):
+    status_code = 422
+
+
 @dataclass()
 class SourceProfile:
     platform: str

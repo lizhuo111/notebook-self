@@ -4,20 +4,19 @@ from datetime import UTC, datetime
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from src.api.deps import get_current_principal
 from src.db.base import Base
 from src.db.models import Content, Source, User
+from src.db.session import make_engine
 
 
 @pytest.fixture()
 def engine():
-    engine = create_engine(
+    engine = make_engine(
         "sqlite+pysqlite:///:memory:",
-        connect_args={"check_same_thread": False},
         poolclass=StaticPool,
     )
     Base.metadata.create_all(engine)

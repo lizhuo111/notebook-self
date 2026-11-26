@@ -24,8 +24,14 @@ class Worker:
         self.clock = clock
         self.heartbeat_interval = heartbeat_interval
 
-    def run_once(self, handlers: dict[str, JobHandler]) -> bool:
-        job = self.service.claim(self.worker_id, self.clock())
+    def run_once(
+        self,
+        handlers: dict[str, JobHandler],
+        *,
+        kinds: list[str] | None = None,
+        exclude_kinds: set[str] | None = None,
+    ) -> bool:
+        job = self.service.claim(self.worker_id, self.clock(), kinds=kinds, exclude_kinds=exclude_kinds)
         if job is None:
             return False
         stop = Event()

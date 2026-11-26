@@ -56,8 +56,9 @@ class BriefService:
         start = datetime.combine(brief_date, time.min, self.timezone).astimezone(UTC)
         end = datetime.combine(brief_date.fromordinal(brief_date.toordinal() + 1), time.min, self.timezone).astimezone(UTC)
         effective_date = case(
+            (Content.published_at.is_not(None), Content.published_at),
             (Content.published_at_estimated.is_(True), Content.imported_at),
-            else_=Content.published_at,
+            else_=None,
         )
         with self.session_factory() as session:
             rows = session.execute(

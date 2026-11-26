@@ -175,3 +175,68 @@ def test_local_media_store_is_content_addressed_and_rejects_traversal(tmp_path):
     assert not (tmp_path / "media" / first.storage_key).exists()
     with pytest.raises(ValueError):
         store.open("../outside.m4a")
+
+
+def test_local_funasr_lock_is_shared_between_provider_instances(tmp_path):
+    from threading import Event, Lock, Thread
+
+    audio = tmp_path / "audio.wav"
+    audio.write_bytes(b"audio")
+    first_started = Event()
+    second_started = Event()
+    release = Event()
+    counter_lock = Lock()
+    active = 0
+    maximum_active = 0
+
+    def runner(command, **kwargs):
+        nonlocal active, maximum_active
+        with counter_lock:
+            active += 1
+            maximum_active = max(maximum_active, active)
+            if active == 1:
+                first_started.set()
+            else:
+                second_started.set()
+        release.wait(2)
+        with counter_lock:
+            active -= 1
+        return SimpleNamespace(returncode=0, stdout=Path("tests/fixtures/sample.srt").read_text(encoding="utf-8-sig"), stderr="")
+
+    providers = [
+        LocalFunASRProvider(tmp_path, extractor=PassthroughExtractor(), runner=runner, lock_path=tmp_path / "funasr.lock")
+        for _ in range(2)
+    ]
+    threads = [Thread(target=provider.transcribe, args=(audio,)) for provider in providers]
+    threads[0].start()
+    assert first_started.wait(1)
+    threads[1].start()
+    try:
+        assert not second_started.wait(0.2), "第二个 provider 实例同时进入了 FunASR"
+    finally:
+        release.set()
+    for thread in threads:
+        thread.join(2)
+        assert not thread.is_alive()
+    assert maximum_active == 1
+
+
+def test_file_lock_excludes_another_process(tmp_path):
+    import subprocess
+    import sys
+
+    from src.services.file_lock import FileLock
+
+    lock_path = tmp_path / "shared.lock"
+    marker = tmp_path / "child-entered"
+    child_code = (
+        "from pathlib import Path\n"
+        "from src.services.file_lock import FileLock\n"
+        f"with FileLock(Path({str(lock_path)!r})):\n"
+        f"    Path({str(marker)!r}).write_text('entered')\n"
+    )
+    with FileLock(lock_path):
+        process = subprocess.Popen([sys.executable, "-c", child_code], cwd=Path.cwd())
+        assert not marker.exists()
+    assert process.wait(timeout=5) == 0
+    assert marker.read_text() == "entered"

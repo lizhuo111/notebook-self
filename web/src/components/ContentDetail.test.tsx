@@ -108,4 +108,20 @@ describe("ContentDetail", () => {
     expect(await screen.findByRole("heading", { name: detail.title })).toBeInTheDocument();
     expect(apiClient.markRead).toHaveBeenCalledTimes(1);
   });
+
+  it("offers paragraph evidence for a legacy article transcript without segments", async () => {
+    const user = userEvent.setup();
+    vi.mocked(apiClient.getContent).mockResolvedValue({
+      ...detail,
+      content_type: "article",
+      transcript: { ...detail.transcript!, segments: [] },
+    });
+    render(<ContentDetail contentId={detail.id} />);
+    await screen.findByRole("heading", { name: detail.title });
+
+    await user.click(screen.getByRole("button", { name: "编辑观点" }));
+
+    expect(screen.getByLabelText("证据位置 1")).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "第 2 段" })).toBeInTheDocument();
+  });
 });

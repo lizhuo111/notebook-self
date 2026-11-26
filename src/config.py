@@ -26,7 +26,7 @@ class Settings(BaseSettings):
     asr_model: str = "whisper-1"
     asr_provider: str = "local"
     local_asr_concurrency: int = 1
-    cloud_asr_concurrency: int = 2
+    cloud_asr_concurrency: int = Field(default=2, ge=1)
     chunk_size: int = 24000
     funasr_root: Path = Path("asr")
 

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 
 from sqlalchemy import Engine
@@ -19,6 +19,7 @@ from src.jobs.scheduler import Scheduler
 from src.jobs.service import JobService
 from src.jobs.types import JobHandler
 from src.jobs.worker import Worker
+from src.services.health import RuntimeHealth
 from src.pipeline.analyze import AnalyzeHandler
 from src.pipeline.brief import BriefHandler
 from src.pipeline.download import DownloadHandler
@@ -52,6 +53,7 @@ class ApplicationServices:
     scheduler: Scheduler
     worker: Worker
     handlers: dict[str, JobHandler]
+    health: RuntimeHealth = field(default_factory=RuntimeHealth)
     engine: Engine | None = None
 
     def principal(self) -> Principal:

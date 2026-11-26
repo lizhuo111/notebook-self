@@ -26,6 +26,7 @@ def create_app(
     static_dir: Path | None = None,
 ) -> FastAPI:
     app = FastAPI(title="政经观点追踪", version="1.0.0")
+    app.state.runtime_health = services.health if services is not None else None
     if services is not None:
         app.state.source_service = services.source_service
         app.state.import_service = services.import_service
@@ -47,9 +48,17 @@ def create_app(
     app.include_router(briefs.router, prefix="/api/v1")
     app.include_router(jobs.router, prefix="/api/v1")
 
+    from fastapi.responses import JSONResponse
+    from src.adapters.sources.base import SourceError
+
+    @app.exception_handler(SourceError)
+    def source_error(_, error: SourceError):
+        return JSONResponse(status_code=error.status_code, content={"detail": str(error)})
+
     @app.get("/api/v1/health", include_in_schema=False)
     def health():
-        return {"status": "ok"}
+        workers = app.state.runtime_health.snapshot() if app.state.runtime_health is not None else {}
+        return {"status": "ok", "workers": workers}
 
     root = (static_dir or Path(__file__).resolve().parents[2] / "web" / "dist").resolve()
 

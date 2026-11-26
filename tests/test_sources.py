@@ -229,3 +229,117 @@ def test_registry_recognizes_bilibili(adapter):
 
     assert registry.for_url("https://www.bilibili.com/video/BV1xx411c7XX") is bili
     assert registry.for_url("https://youtu.be/single") is adapter
+
+
+def test_bilibili_video_with_formats_and_missing_flags_is_processable(session_factory, job_service, principal):
+    from src.adapters.sources.ytdlp import BilibiliSourceAdapter
+
+    adapter = BilibiliSourceAdapter()
+    raw_metadata = {
+        "_type": "video",
+        "id": "BV1xx411c7XX",
+        "title": "普通财经视频",
+        "webpage_url": "https://www.bilibili.com/video/BV1xx411c7XX",
+        "timestamp": 1764000000,
+        "duration": 123.5,
+        "channel_id": "channel-1",
+        "channel": "财经观察",
+        "formats": [{"format_id": "30032", "ext": "mp4", "url": "https://cdn.example/video.m4s"}],
+    }
+    item = adapter._to_item(raw_metadata)
+    assert item.availability == "available"
+
+    adapter.video = lambda url: item
+    service = SourceService(session_factory, SourceRegistry([adapter]), job_service)
+    content = service.import_video(principal, raw_metadata["webpage_url"])
+
+    assert content.availability == "available"
+    with session_factory() as session:
+        assert session.scalar(select(Job).where(Job.content_id == content.id, Job.kind == "download")) is not None
+
+
+def test_bilibili_video_without_formats_does_not_fabricate_download():
+    from src.adapters.sources.ytdlp import BilibiliSourceAdapter
+
+    item = BilibiliSourceAdapter()._to_item({
+        "_type": "video", "id": "BV-no-media", "title": "不可下载", "timestamp": 1764000000,
+    })
+
+    assert item.availability == "unknown"
+
+
+def test_future_upcoming_entry_does_not_hide_later_normal_uploads(service, adapter, principal, now):
+    profile = adapter.profile("https://www.youtube.com/@macro")
+    with service.session_factory() as session:
+        source = Source(platform="youtube", external_id=profile.external_id, canonical_url=profile.canonical_url, name=profile.name)
+        session.add(source)
+        session.commit()
+    subscription_id = subscribed_at(service, principal, source, now)
+    normal_time = now - timedelta(days=1)
+    adapter.pages = [DiscoveryPage([
+        make_video_item("future", now + timedelta(days=30), availability="upcoming"),
+        make_video_item("normal", normal_time),
+    ], None)]
+
+    service.discover_subscription(subscription_id, now)
+    adapter.pages = [DiscoveryPage([make_video_item("new-normal", now)], None)]
+    result = service.discover_subscription(subscription_id, now + timedelta(hours=1))
+
+    assert [item.external_id for item in result.processable] == ["new-normal"]
+    assert adapter.since_values[-1] == normal_time
+
+
+def test_temporary_detail_failure_preserves_reliable_content_metadata(service, adapter, principal, now):
+    profile = adapter.profile("https://www.youtube.com/@macro")
+    with service.session_factory() as session:
+        source = Source(platform="youtube", external_id=profile.external_id, canonical_url=profile.canonical_url, name=profile.name)
+        session.add(source)
+        session.commit()
+    subscription_id = subscribed_at(service, principal, source, now)
+    adapter.pages = [DiscoveryPage([make_video_item("normal", now, duration_ms=120000)], None)]
+    service.discover_subscription(subscription_id, now)
+    adapter.pages = [DiscoveryPage([make_video_item(
+        "normal", None, title="normal", availability="unavailable", duration_ms=None,
+        metadata={"channel_id": "channel-1", "detail_error": True},
+    )], None)]
+
+    service.discover_subscription(subscription_id, now)
+
+    with service.session_factory() as session:
+        content = session.scalar(select(Content).where(Content.external_id == "normal"))
+        assert content.title == "视频 normal"
+        assert content.published_at == now
+        assert content.published_at_estimated is False
+        assert content.duration_ms == 120000
+        assert content.availability == "available"
+
+
+def test_ytdlp_platform_failures_are_actionable_and_sanitized(tmp_path):
+    import yt_dlp
+
+    from src.adapters.sources.base import SourceFetchError, SourceUnavailableError
+
+    class FailingYDL:
+        def __init__(self, options):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+        def extract_info(self, url, download):
+            raise yt_dlp.utils.DownloadError("api_key=fake-sensitive-value")
+
+    with pytest.raises(SourceFetchError) as captured:
+        YouTubeSourceAdapter(ydl_factory=FailingYDL).video("https://youtu.be/single")
+    assert "手动导入" in str(captured.value)
+    assert "fake-sensitive-value" not in str(captured.value)
+
+    class EmptyYDL(FailingYDL):
+        def extract_info(self, url, download):
+            return None
+
+    with pytest.raises(SourceUnavailableError, match="手动导入"):
+        YouTubeSourceAdapter(ydl_factory=EmptyYDL).video("https://youtu.be/single")

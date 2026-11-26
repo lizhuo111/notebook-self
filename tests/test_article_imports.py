@@ -126,3 +126,25 @@ def test_import_api_returns_each_batch_result_and_accepts_utf8_upload(
     assert upload.status_code == 201, upload.text
     assert upload.json()["visibility"] == "private"
     assert "html" not in upload.json()
+
+
+def test_changed_wechat_article_does_not_invalidate_existing_evidence(import_service, document, principal_factory):
+    from src.db.models import Content
+
+    principal = principal_factory()
+    original = import_service.import_wechat(principal, document.url)
+    import_service.extractor.document = ArticleDocument(
+        url=document.url,
+        title=document.title,
+        author=document.author,
+        published_at=document.published_at,
+        paragraphs=["公众号原文已更新，段落位置可能不同。"],
+    )
+
+    with pytest.raises(ArticleExtractionError, match="本地文章"):
+        import_service.import_wechat(principal, document.url)
+
+    with import_service.session_factory() as session:
+        saved = session.get(Content, original.id)
+        assert saved.body_text == "财政政策需要观察执行节奏。\n\n收入情况会影响政策效果。"
+        assert saved.extra_metadata["paragraphs"] == document.paragraphs

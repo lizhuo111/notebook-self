@@ -7,7 +7,13 @@ from urllib.parse import urlparse
 
 import yt_dlp
 
-from src.adapters.sources.base import DiscoveryItem, DiscoveryPage, SourceProfile
+from src.adapters.sources.base import (
+    DiscoveryItem,
+    DiscoveryPage,
+    SourceFetchError,
+    SourceProfile,
+    SourceUnavailableError,
+)
 from src.db.models import Content, Source
 
 
@@ -31,15 +37,20 @@ class YtDlpSourceAdapter:
         if download:
             options["format"] = "bestaudio/best"
             options["outtmpl"] = str(destination / "%(id)s.%(ext)s")
-        with self.ydl_factory(options) as ydl:
-            info = ydl.extract_info(url, download=download)
-            if download:
-                requested = info.get("requested_downloads") or []
-                path = Path(requested[0]["filepath"]) if requested and requested[0].get("filepath") else Path(ydl.prepare_filename(info))
-                if not path.is_file() or path.stat().st_size == 0:
-                    raise RuntimeError("下载完成但未找到有效媒体文件")
-                return path
-            return info
+        try:
+            with self.ydl_factory(options) as ydl:
+                info = ydl.extract_info(url, download=download)
+                if info is None:
+                    raise SourceUnavailableError("内容不可用、已删除或需要授权；可改用手动导入")
+                if download:
+                    requested = info.get("requested_downloads") or []
+                    path = Path(requested[0]["filepath"]) if requested and requested[0].get("filepath") else Path(ydl.prepare_filename(info))
+                    if not path.is_file() or path.stat().st_size == 0:
+                        raise RuntimeError("下载完成但未找到有效媒体文件")
+                    return path
+                return info
+        except yt_dlp.utils.DownloadError:
+            raise SourceFetchError("无法读取平台内容；请稍后重试、检查公开访问或改用手动导入") from None
 
     @staticmethod
     def _timestamp(info: dict) -> datetime | None:
@@ -71,6 +82,8 @@ class YtDlpSourceAdapter:
         elif raw_availability not in {None, "public"}:
             availability = "private" if "private" in str(raw_availability) else "unavailable"
             reason = f"平台返回访问状态：{raw_availability}"
+        elif self.platform == "bilibili" and info.get("formats"):
+            availability = "available"
         elif live_status == "was_live" and not info.get("formats") and not info.get("url"):
             availability = "unavailable"
             reason = "回放没有可下载格式"
@@ -129,6 +142,7 @@ class YtDlpSourceAdapter:
                 item = self._to_item(entry)
                 item.availability = "unavailable"
                 item.availability_reason = f"无法读取条目详情：{error.__class__.__name__}"
+                item.metadata = {**item.metadata, "detail_error": True}
             if item.published_at is None and item.availability == "available":
                 item.availability = "unknown_date"
                 item.availability_reason = "缺少精确发布时间，不能安全应用 365 天边界"

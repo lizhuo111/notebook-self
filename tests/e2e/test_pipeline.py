@@ -10,7 +10,7 @@ from src.db.models import Content
 from tests.e2e.conftest import ARTICLE_URL, BRIEF_DATE, CHANNEL_URL, TRANSCRIPT, VIDEO_URL
 
 
-def test_start_composes_loopback_api_one_worker_and_scheduler(tmp_path):
+def test_start_composes_loopback_api_worker_pool_and_scheduler(tmp_path):
     settings = Settings(
         database_url=f"sqlite:///{tmp_path / 'start.db'}",
         data_dir=tmp_path / "data",
@@ -28,10 +28,10 @@ def test_start_composes_loopback_api_one_worker_and_scheduler(tmp_path):
         calls["servers"].append((app, host, port))
         return Server()
 
-    def worker_runner(worker, handlers, stop_event):
-        calls["workers"].append((worker, handlers))
+    def worker_runner(worker, handlers, stop_event, **kwargs):
+        calls["workers"].append((worker, handlers, kwargs))
 
-    def scheduler_runner(scheduler, stop_event, poll_seconds):
+    def scheduler_runner(scheduler, stop_event, poll_seconds, **kwargs):
         calls["schedulers"].append((scheduler, poll_seconds))
 
     start_application(
@@ -40,7 +40,9 @@ def test_start_composes_loopback_api_one_worker_and_scheduler(tmp_path):
         worker_runner=worker_runner,
         scheduler_runner=scheduler_runner,
     )
-    assert len(calls["workers"]) == 1
+    assert len(calls["workers"]) == 2
+    assert {call[2]["name"] for call in calls["workers"]} == {"general", "transcribe-1"}
+    assert calls["workers"][0][0] is calls["workers"][1][0]
     assert set(calls["workers"][0][1]) == {"discover", "download", "transcribe", "analyze", "brief"}
     assert len(calls["schedulers"]) == 1
     assert calls["servers"][0][1:] == ("127.0.0.1", settings.port)

@@ -15,6 +15,7 @@ from src.db.models import Content, LibraryItem, MediaAsset, Source, User
 from src.db.session import SessionLocal
 from src.jobs.service import JobService
 from src.schemas.auth import Principal
+from src.services.file_lock import FileLock
 
 
 def owned_content(session: Session, user_id: UUID, content_id: UUID) -> Content | None:
@@ -39,10 +40,15 @@ class MediaService:
         store: MediaStore | None = None,
         job_service: JobService | None = None,
     ):
+        from pathlib import Path
+
+        settings = get_settings()
         self.session_factory = session_factory
         self.registry = registry or default_registry()
-        self.store = store or LocalMediaStore(get_settings().media_dir)
+        self.store = store or LocalMediaStore(settings.media_dir)
         self.job_service = job_service or JobService(session_factory)
+        lock_root = self.store.root if isinstance(self.store, LocalMediaStore) else settings.media_dir
+        self._reference_lock = FileLock(Path(lock_root) / ".references.lock")
 
     def download_content(self, content_id: UUID, user_id: UUID) -> MediaAsset:
         with self.session_factory() as session:
@@ -57,18 +63,19 @@ class MediaService:
             from pathlib import Path
 
             downloaded = adapter.download(content, Path(directory))
-            stored = self.store.put(downloaded)
-        with self.session_factory() as session:
-            asset = session.scalar(select(MediaAsset).where(MediaAsset.content_id == content.id))
-            if asset is None:
-                asset = MediaAsset(content_id=content.id, kind="audio")
-                session.add(asset)
-            asset.storage_key = stored.storage_key
-            asset.original_url = content.canonical_url
-            asset.mime_type = mimetypes.guess_type(downloaded.name)[0]
-            asset.sha256 = stored.sha256
-            asset.size_bytes = stored.size_bytes
-            session.commit()
+            with self._reference_lock:
+                stored = self.store.put(downloaded)
+                with self.session_factory() as session:
+                    asset = session.scalar(select(MediaAsset).where(MediaAsset.content_id == content.id))
+                    if asset is None:
+                        asset = MediaAsset(content_id=content.id, kind="audio")
+                        session.add(asset)
+                    asset.storage_key = stored.storage_key
+                    asset.original_url = content.canonical_url
+                    asset.mime_type = mimetypes.guess_type(downloaded.name)[0]
+                    asset.sha256 = stored.sha256
+                    asset.size_bytes = stored.size_bytes
+                    session.commit()
         self.job_service.enqueue(
             Principal(user_id=user.id, display_name=user.display_name),
             "transcribe",
@@ -78,17 +85,19 @@ class MediaService:
         return asset
 
     def cleanup(self, asset_id: UUID) -> None:
-        with self.session_factory() as session:
-            asset = session.get(MediaAsset, asset_id)
-            if asset is None:
-                return
-            storage_key = asset.storage_key
-            remaining_reference = session.scalar(
-                select(MediaAsset.id)
-                .where(MediaAsset.storage_key == storage_key, MediaAsset.id != asset.id)
-                .limit(1)
-            )
-            if remaining_reference is None:
+        with self._reference_lock:
+            with self.session_factory() as session:
+                asset = session.get(MediaAsset, asset_id)
+                if asset is None:
+                    return
+                storage_key = asset.storage_key
+                remaining_reference = session.scalar(
+                    select(MediaAsset.id)
+                    .where(MediaAsset.storage_key == storage_key, MediaAsset.id != asset.id)
+                    .limit(1)
+                )
+                delete_file = remaining_reference is None
+                session.delete(asset)
+                session.commit()
+            if delete_file:
                 self.store.delete(storage_key)
-            session.delete(asset)
-            session.commit()

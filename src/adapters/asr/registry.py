@@ -23,7 +23,9 @@ class ASRRegistry:
 
 def default_asr_registry(settings: Settings | None = None) -> ASRRegistry:
     settings = settings or get_settings()
-    providers: dict[str, ASRProvider] = {"local": LocalFunASRProvider(settings.funasr_root)}
+    providers: dict[str, ASRProvider] = {
+        "local": LocalFunASRProvider(settings.funasr_root, lock_path=settings.data_dir / "funasr.lock")
+    }
     if settings.openai_api_key:
         client = OpenAI(
             api_key=settings.openai_api_key.get_secret_value(),

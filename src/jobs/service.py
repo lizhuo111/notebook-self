@@ -48,9 +48,12 @@ class JobService:
         subscription_id: UUID | None = None,
         payload: dict | None = None,
         run_after: datetime | None = None,
+        session: Session | None = None,
     ) -> Job:
-        with self.session_factory() as session:
-            existing = session.scalar(
+        owns_session = session is None
+        db = self.session_factory() if owns_session else session
+        try:
+            existing = db.scalar(
                 select(Job).where(
                     Job.user_id == principal.user_id,
                     Job.idempotency_key == idempotency_key,
@@ -67,18 +70,27 @@ class JobService:
                 payload=payload or {},
                 run_after=run_after or utcnow(),
             )
-            session.add(job)
             try:
-                session.commit()
+                if owns_session:
+                    db.add(job)
+                    db.commit()
+                else:
+                    with db.begin_nested():
+                        db.add(job)
+                        db.flush()
             except IntegrityError:
-                session.rollback()
-                return session.scalar(
+                if owns_session:
+                    db.rollback()
+                return db.scalar(
                     select(Job).where(
                         Job.user_id == principal.user_id,
                         Job.idempotency_key == idempotency_key,
                     )
                 )
             return job
+        finally:
+            if owns_session:
+                db.close()
 
     @staticmethod
     def _claimable(now: datetime):
@@ -90,13 +102,21 @@ class JobService:
             ),
         )
 
-    def claim(self, worker_id: UUID | str, now: datetime, kinds: list[str] | None = None) -> Job | None:
+    def claim(
+        self,
+        worker_id: UUID | str,
+        now: datetime,
+        kinds: list[str] | None = None,
+        exclude_kinds: set[str] | None = None,
+    ) -> Job | None:
         worker_key = str(worker_id)
         while True:
             with self.session_factory() as session:
                 filters = [self._claimable(now)]
                 if kinds is not None:
                     filters.append(Job.kind.in_(kinds))
+                if exclude_kinds is not None:
+                    filters.append(Job.kind.not_in(exclude_kinds))
                 job_id = session.scalar(
                     select(Job.id).where(*filters).order_by(Job.run_after, Job.created_at).limit(1)
                 )

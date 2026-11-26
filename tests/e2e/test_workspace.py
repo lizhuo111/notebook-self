@@ -57,3 +57,11 @@ def test_browser_brief_evidence_edit_confirmation_and_restart(seeded_workspace, 
         expect(browser_page.get_by_role("heading", name="任务中心")).to_be_visible()
         expect(browser_page.get_by_text("analyze", exact=True).first).to_be_visible()
         assert requests == [{"force": True}]
+
+
+def test_real_acceptance_uses_an_existing_workspace_route():
+    from tests.e2e.test_real_sources import real_content_path
+
+    assert real_content_path("video-id", "viewpoint-id") == (
+        "/timeline/all/content/video-id?viewpoint=viewpoint-id"
+    )

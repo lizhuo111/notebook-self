@@ -114,7 +114,7 @@ class LegacyImporter:
                     title=(row["title"] or "").strip() or f"历史内容 {row['id']}",
                     content_type="article",
                     published_at=created_at,
-                    published_at_estimated=created_at is not None,
+                    published_at_estimated=True,
                     imported_at=now,
                     body_text=body,
                     content_hash=content_hash,

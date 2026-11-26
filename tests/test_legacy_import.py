@@ -70,3 +70,28 @@ def test_legacy_import_is_read_only_complete_and_idempotent(tmp_path):
         assert analysis.provider == "legacy-import"
         assert session.scalars(select(Viewpoint)).all() == []
     engine.dispose()
+
+
+def test_legacy_missing_created_at_is_explicitly_estimated(tmp_path):
+    legacy_path = tmp_path / "old-without-date.db"
+    with sqlite3.connect(legacy_path) as connection:
+        connection.execute(
+            "CREATE TABLE tasks (id INTEGER PRIMARY KEY, url TEXT, title TEXT, transcript TEXT, summary TEXT, created_at TIMESTAMP)"
+        )
+        connection.execute(
+            "INSERT INTO tasks VALUES (1, 'https://example.test/no-date', '无日期旧文', '正文', '摘要', NULL)"
+        )
+    engine = create_engine(f"sqlite:///{tmp_path / 'new.db'}")
+    Base.metadata.create_all(engine)
+    sessions = sessionmaker(bind=engine, class_=Session, expire_on_commit=False)
+    with sessions() as session:
+        principal = get_current_principal(session)
+
+    result = LegacyImporter(sessions).import_file(principal, legacy_path)
+
+    assert result.imported == 1
+    with sessions() as session:
+        content = session.scalar(select(Content))
+        assert content.published_at is None
+        assert content.published_at_estimated is True
+    engine.dispose()

@@ -213,3 +213,22 @@ def test_openai_brief_response_preserves_viewpoint_citation():
 
     assert result.summary == "概览"
     assert result.highlights[0].viewpoint_id == viewpoint_id
+
+
+def test_estimated_legacy_publication_time_does_not_move_content_to_import_day(brief_setup, content_factory):
+    factory, principal, provider, service = brief_setup
+    legacy = content_factory(
+        published_at=datetime(2025, 1, 1, 8, 0, tzinfo=UTC),
+        published_at_estimated=True,
+        imported_at=datetime(2026, 11, 26, 3, 0, tzinfo=UTC),
+    )
+    viewpoint = add_to_library(factory, principal, legacy)
+    provider.viewpoint_id = viewpoint.id
+
+    assert service.generate(principal, date(2026, 11, 26)).content_ids == []
+    assert service.generate(principal, date(2025, 1, 1)).content_ids == [legacy.id]
+
+    service.generate(principal, date(2026, 11, 26))
+    ViewpointService(factory).update(principal, viewpoint.id, valid_update())
+    assert service.get(principal, date(2025, 1, 1)).status == "stale"
+    assert service.get(principal, date(2026, 11, 26)).status == "ready"

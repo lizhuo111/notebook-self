@@ -70,6 +70,13 @@ class EvidenceInput(BaseModel):
     evidence_id: str
     quote: str = Field(min_length=1)
 
+    @field_validator("quote")
+    @classmethod
+    def quote_is_not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("证据引文不能为空")
+        return value
+
 
 class ViewpointInput(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)

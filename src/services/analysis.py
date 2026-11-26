@@ -158,7 +158,10 @@ class AnalysisService:
         if evidence.evidence_id not in records:
             raise AnalysisValidationError(f"观点引用了不存在的证据 ID：{evidence.evidence_id}")
         original = records[evidence.evidence_id].item.text
-        if normalize_whitespace(evidence.quote) not in normalize_whitespace(original):
+        normalized_quote = normalize_whitespace(evidence.quote)
+        if not normalized_quote:
+            raise AnalysisValidationError("观点引文不能为空，未保存分析")
+        if normalized_quote not in normalize_whitespace(original):
             raise AnalysisValidationError(f"观点引文不属于证据 {evidence.evidence_id}，未保存分析")
 
     def _persist(

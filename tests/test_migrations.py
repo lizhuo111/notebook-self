@@ -61,3 +61,24 @@ def test_migration_upgrade_downgrade_upgrade_preserves_legacy_database(tmp_path)
     assert EXPECTED_TABLES <= set(inspect(engine).get_table_names())
     engine.dispose()
     assert file_digest(legacy_path) == legacy_before
+
+
+def test_migrated_sqlite_database_enforces_evidence_foreign_keys(tmp_path):
+    from uuid import uuid4
+
+    import pytest
+    from sqlalchemy.exc import IntegrityError
+    from sqlalchemy.orm import Session
+
+    from src.db.models import TranscriptSegment
+    from src.db.session import make_engine
+
+    database_url = f"sqlite+pysqlite:///{(tmp_path / 'foreign-keys.db').as_posix()}"
+    run_alembic(database_url, "upgrade", "head")
+    engine = make_engine(database_url)
+    with Session(engine) as session:
+        session.add(TranscriptSegment(transcript_id=uuid4(), index=0, start_ms=0, end_ms=100, text="孤儿证据"))
+        with pytest.raises(IntegrityError):
+            session.commit()
+        session.rollback()
+    engine.dispose()

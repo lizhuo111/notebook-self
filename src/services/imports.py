@@ -128,9 +128,12 @@ class ImportService:
                 content_hash=content_hash,
             )
             session.add(content)
+        body_text = "\n\n".join(paragraphs)
+        if content.id is not None and visibility == "public" and content.body_text != body_text:
+            raise ArticleExtractionError("公众号原文已变化；为避免既有观点证据失配，请使用本地文章导入保存新文本")
         content.title = title
         content.content_type = "article"
-        content.body_text = "\n\n".join(paragraphs)
+        content.body_text = body_text
         content.published_at = published_at or now
         content.published_at_estimated = published_at is None
         content.extra_metadata = {"paragraphs": paragraphs}

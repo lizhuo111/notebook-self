@@ -64,3 +64,15 @@ def test_viewpoint_routes_return_404_for_another_user(viewpoint_client, user_fac
 
     assert updated.status_code == 404
     assert comparison.status_code == 404
+
+
+def test_viewpoint_patch_rejects_whitespace_only_evidence(viewpoint_client):
+    client, viewpoint_id, factory, _ = viewpoint_client
+    payload = valid_update().model_dump()
+    payload["evidence"][0]["quote"] = " \n\t "
+
+    response = client.patch(f"/api/v1/viewpoints/{viewpoint_id}", json=payload)
+
+    assert response.status_code == 422
+    with factory() as session:
+        assert session.get(Viewpoint, viewpoint_id).statement == "当前研判"

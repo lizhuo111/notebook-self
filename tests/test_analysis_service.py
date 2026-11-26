@@ -234,3 +234,18 @@ def test_legacy_article_without_timestamps_uses_paragraph_evidence(
         assert evidence.start_ms is None
         assert evidence.end_ms is None
         assert session.scalar(select(Transcript).where(Transcript.content_id == content.id)).text == content.body_text
+
+
+def test_whitespace_only_quote_is_rejected_without_persistence(analysis_setup):
+    factory, principal, content, provider, service = analysis_setup
+    result = result_with()
+    result.viewpoints[0].evidence[0].quote = " \n\t "
+    provider.results = [result]
+
+    with pytest.raises(AnalysisValidationError, match="引文"):
+        service.analyze_content(principal, content.id)
+
+    with factory() as session:
+        assert session.query(Analysis).count() == 0
+        assert session.query(Viewpoint).count() == 0
+        assert session.query(Evidence).count() == 0

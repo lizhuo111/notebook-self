@@ -5,7 +5,6 @@ import subprocess
 import wave
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Lock
 from typing import Protocol
 
 from src.adapters.asr.base import ASRError, TranscriptResult, TranscriptSegmentInput
@@ -104,11 +103,19 @@ class WindowsAudioExtractor(AudioExtractor):
 
 
 class LocalFunASRProvider:
-    def __init__(self, root: Path | None = None, extractor: AudioExtractor | None = None, runner=subprocess.run):
+    def __init__(
+        self,
+        root: Path | None = None,
+        extractor: AudioExtractor | None = None,
+        runner=subprocess.run,
+        lock_path: Path | None = None,
+    ):
+        from src.services.file_lock import FileLock
+
         self.root = Path(root) if root is not None else get_settings().funasr_root
         self.extractor = extractor or WindowsAudioExtractor(self.root, runner=runner)
         self.runner = runner
-        self._lock = Lock()
+        self._lock = FileLock(lock_path or self.root / ".funasr.lock")
 
     def transcribe(self, audio_path: Path, *, language: str | None = None) -> TranscriptResult:
         with TemporaryDirectory(prefix="insights-funasr-") as directory:

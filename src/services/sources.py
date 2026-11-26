@@ -128,6 +128,7 @@ class SourceService:
                 identity,
             )
         )
+        is_new = content is None
         if content is None:
             identity = f"{source.platform}:{item.external_id or item.canonical_url}"
             content = Content(
@@ -140,15 +141,23 @@ class SourceService:
                 visibility="public",
             )
             session.add(content)
-        content.title = item.title
-        content.content_type = item.content_type
-        content.canonical_url = item.canonical_url or content.canonical_url
-        content.published_at = item.published_at
-        content.published_at_estimated = item.published_at is None
-        content.duration_ms = item.duration_ms
-        content.availability = item.availability
-        content.availability_reason = item.availability_reason
-        content.extra_metadata = item.metadata
+        temporary_failure = item.metadata.get("detail_error") is True
+        if is_new or not temporary_failure:
+            content.title = item.title or content.title
+            content.content_type = item.content_type
+            content.canonical_url = item.canonical_url or content.canonical_url
+            if item.published_at is not None or is_new:
+                content.published_at = item.published_at
+                content.published_at_estimated = item.published_at is None
+            if item.duration_ms is not None or is_new:
+                content.duration_ms = item.duration_ms
+            content.availability = item.availability
+            content.availability_reason = item.availability_reason
+        metadata = dict(content.extra_metadata or {})
+        metadata.update({key: value for key, value in item.metadata.items() if value is not None})
+        if not temporary_failure:
+            metadata.pop("detail_error", None)
+        content.extra_metadata = metadata
         session.flush()
         return content
 
@@ -226,11 +235,6 @@ class SourceService:
             while True:
                 page = adapter.discover(source, since, cursor=cursor)
                 for item in page.items:
-                    if item.published_at is not None:
-                        latest_published_at = max(
-                            (value for value in (latest_published_at, item.published_at) if value is not None),
-                            default=None,
-                        )
                     if item.published_at is not None and item.published_at < since:
                         continue
                     if item.published_at is None and item.availability == "available":
@@ -240,6 +244,11 @@ class SourceService:
                     if job is not None:
                         result.processable.append(content)
                         result.download_jobs.append(job)
+                        if content.published_at is not None and content.published_at <= now:
+                            latest_published_at = max(
+                                (value for value in (latest_published_at, content.published_at) if value is not None),
+                                default=None,
+                            )
                     else:
                         result.unavailable[item.external_id] = item.availability
                 next_cursor = page.next_cursor
