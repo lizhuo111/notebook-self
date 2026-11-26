@@ -1,0 +1,323 @@
+from __future__ import annotations
+
+import base64
+import binascii
+import json
+from datetime import datetime
+from uuid import UUID, uuid4
+
+from pydantic import BaseModel, ConfigDict, ValidationError
+from sqlalchemy import and_, or_, select, update
+from sqlalchemy.orm import Session, sessionmaker
+
+from src.db.base import utcnow
+from src.db.models import Analysis, Content, Job, LibraryItem, Source, Transcript, TranscriptSegment, Viewpoint
+from src.db.session import SessionLocal
+from src.jobs.service import JobService
+from src.schemas.auth import Principal
+from src.schemas.contents import (
+    AnalysisView,
+    ContentDetail,
+    ContentFilters,
+    ContentListItem,
+    ContentPage,
+    JobStatus,
+    TranscriptSegmentView,
+    TranscriptView,
+)
+from src.schemas.viewpoints import ViewpointView
+from src.services.analysis import EditedAnalysisError
+from src.services.viewpoints import ViewpointService
+
+
+class ContentNotFoundError(LookupError):
+    pass
+
+
+class CursorPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    published_at: datetime | None
+    id: UUID
+
+
+class ContentQueryService:
+    def __init__(
+        self,
+        session_factory: sessionmaker[Session] = SessionLocal,
+        job_service: JobService | None = None,
+        viewpoint_service: ViewpointService | None = None,
+    ):
+        self.session_factory = session_factory
+        self.job_service = job_service or JobService(session_factory)
+        self.viewpoint_service = viewpoint_service or ViewpointService(session_factory)
+
+    @staticmethod
+    def _base(principal: Principal):
+        return (
+            select(Content, LibraryItem, Source)
+            .join(LibraryItem, LibraryItem.content_id == Content.id)
+            .join(Source, Source.id == Content.source_id)
+            .where(
+                LibraryItem.user_id == principal.user_id,
+                or_(Content.visibility == "public", Content.owner_user_id == principal.user_id),
+                or_(Source.visibility == "public", Source.owner_user_id == principal.user_id),
+            )
+        )
+
+    @staticmethod
+    def _decode_cursor(cursor: str) -> CursorPayload:
+        try:
+            padding = "=" * (-len(cursor) % 4)
+            raw = base64.b64decode(cursor + padding, altchars=b"-_", validate=True)
+            return CursorPayload.model_validate_json(raw)
+        except (ValueError, TypeError, binascii.Error, json.JSONDecodeError, ValidationError) as error:
+            raise ValueError("分页游标无效") from error
+
+    @staticmethod
+    def _encode_cursor(content: Content) -> str:
+        payload = CursorPayload(published_at=content.published_at, id=content.id)
+        return base64.urlsafe_b64encode(payload.model_dump_json().encode("utf-8")).decode("ascii").rstrip("=")
+
+    @staticmethod
+    def _search_filter(search: str, user_id: UUID):
+        escaped = search.strip().lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        pattern = f"%{escaped}%"
+        return or_(
+            Content.title.ilike(pattern, escape="\\"),
+            Content.body_text.ilike(pattern, escape="\\"),
+            select(Analysis)
+            .where(
+                Analysis.content_id == Content.id,
+                Analysis.user_id == user_id,
+                Analysis.summary.ilike(pattern, escape="\\"),
+            )
+            .exists(),
+            select(Viewpoint)
+            .where(
+                Viewpoint.content_id == Content.id,
+                Viewpoint.user_id == user_id,
+                Viewpoint.statement.ilike(pattern, escape="\\"),
+            )
+            .exists(),
+            select(Transcript)
+            .where(Transcript.content_id == Content.id, Transcript.text.ilike(pattern, escape="\\"))
+            .exists(),
+        )
+
+    def _list_item(
+        self,
+        session: Session,
+        content: Content,
+        membership: LibraryItem,
+        source: Source,
+        analysis: Analysis | None,
+        viewpoints: list[Viewpoint] | None = None,
+    ) -> ContentListItem:
+        if viewpoints is None:
+            viewpoints = session.scalars(
+                select(Viewpoint)
+                .where(Viewpoint.user_id == membership.user_id, Viewpoint.content_id == content.id)
+                .order_by(Viewpoint.position)
+            ).all()
+        return ContentListItem(
+            id=content.id,
+            source_id=source.id,
+            source_name=source.name,
+            platform=content.platform,
+            title=content.title,
+            content_type=content.content_type,
+            published_at=content.published_at,
+            published_at_estimated=content.published_at_estimated,
+            canonical_url=content.canonical_url,
+            availability=content.availability,
+            availability_reason=content.availability_reason,
+            summary=analysis.summary if analysis else None,
+            viewpoints=[self.viewpoint_service._serialize(session, viewpoint) for viewpoint in viewpoints],
+            unread=membership.read_at is None,
+            added_at=membership.added_at,
+            read_at=membership.read_at,
+        )
+
+    def list(
+        self,
+        principal: Principal,
+        filters: ContentFilters,
+        cursor: str | None = None,
+        limit: int = 50,
+    ) -> ContentPage:
+        if not 1 <= limit <= 100:
+            raise ValueError("每页数量必须在 1 到 100 之间")
+        statement = self._base(principal)
+        if filters.source_id is not None:
+            statement = statement.where(Content.source_id == filters.source_id)
+        if filters.unread_only:
+            statement = statement.where(LibraryItem.read_at.is_(None))
+        if filters.content_type is not None:
+            statement = statement.where(Content.content_type == filters.content_type)
+        if filters.search and filters.search.strip():
+            statement = statement.where(self._search_filter(filters.search, principal.user_id))
+        if cursor is not None:
+            position = self._decode_cursor(cursor)
+            if position.published_at is None:
+                statement = statement.where(Content.published_at.is_(None), Content.id < position.id)
+            else:
+                statement = statement.where(
+                    or_(
+                        Content.published_at.is_(None),
+                        Content.published_at < position.published_at,
+                        and_(Content.published_at == position.published_at, Content.id < position.id),
+                    )
+                )
+        statement = statement.order_by(Content.published_at.desc().nulls_last(), Content.id.desc()).limit(limit + 1)
+        with self.session_factory() as session:
+            rows = session.execute(statement).all()
+            has_more = len(rows) > limit
+            rows = rows[:limit]
+            content_ids = [content.id for content, _, _ in rows]
+            analyses = session.scalars(
+                select(Analysis).where(Analysis.user_id == principal.user_id, Analysis.content_id.in_(content_ids))
+            ).all() if content_ids else []
+            viewpoints = session.scalars(
+                select(Viewpoint)
+                .where(Viewpoint.user_id == principal.user_id, Viewpoint.content_id.in_(content_ids))
+                .order_by(Viewpoint.content_id, Viewpoint.position)
+            ).all() if content_ids else []
+            analysis_by_content = {analysis.content_id: analysis for analysis in analyses}
+            viewpoints_by_content: dict[UUID, list[Viewpoint]] = {}
+            for viewpoint in viewpoints:
+                viewpoints_by_content.setdefault(viewpoint.content_id, []).append(viewpoint)
+            items = [
+                self._list_item(
+                    session,
+                    content,
+                    membership,
+                    source,
+                    analysis_by_content.get(content.id),
+                    viewpoints_by_content.get(content.id, []),
+                )
+                for content, membership, source in rows
+            ]
+            next_cursor = self._encode_cursor(rows[-1][0]) if has_more and rows else None
+            return ContentPage(items=items, next_cursor=next_cursor)
+
+    def _row(self, session: Session, principal: Principal, content_id: UUID):
+        row = session.execute(self._base(principal).where(Content.id == content_id)).one_or_none()
+        if row is None:
+            raise ContentNotFoundError("内容不存在")
+        return row
+
+    def get_detail(self, principal: Principal, content_id: UUID) -> ContentDetail:
+        with self.session_factory() as session:
+            content, membership, source = self._row(session, principal, content_id)
+            analysis = session.scalar(
+                select(Analysis).where(Analysis.user_id == principal.user_id, Analysis.content_id == content.id)
+            )
+            item = self._list_item(session, content, membership, source, analysis)
+            transcript = session.scalar(select(Transcript).where(Transcript.content_id == content.id))
+            transcript_view = None
+            if transcript is not None:
+                segments = session.scalars(
+                    select(TranscriptSegment)
+                    .where(TranscriptSegment.transcript_id == transcript.id)
+                    .order_by(TranscriptSegment.index)
+                ).all()
+                transcript_view = TranscriptView(
+                    id=transcript.id,
+                    text=transcript.text,
+                    provider=transcript.provider,
+                    model=transcript.model,
+                    language=transcript.language,
+                    segments=[TranscriptSegmentView.model_validate(segment) for segment in segments],
+                )
+            paragraphs = (content.extra_metadata or {}).get("paragraphs")
+            return ContentDetail(
+                **item.model_dump(),
+                body_text=content.body_text,
+                paragraphs=paragraphs if isinstance(paragraphs, list) else [],
+                language=content.language,
+                duration_ms=content.duration_ms,
+                transcript=transcript_view,
+                analysis=AnalysisView.model_validate(analysis) if analysis else None,
+            )
+
+    def mark_read(self, principal: Principal, content_id: UUID) -> LibraryItem:
+        with self.session_factory() as session:
+            _, membership, _ = self._row(session, principal, content_id)
+            if membership.read_at is None:
+                membership.read_at = utcnow()
+                session.commit()
+            return membership
+
+    def mark_all_read(self, principal: Principal, source_id: UUID) -> int:
+        accessible_ids = (
+            select(Content.id)
+            .join(Source, Source.id == Content.source_id)
+            .where(
+                Content.source_id == source_id,
+                or_(Content.visibility == "public", Content.owner_user_id == principal.user_id),
+                or_(Source.visibility == "public", Source.owner_user_id == principal.user_id),
+            )
+        )
+        with self.session_factory() as session:
+            result = session.execute(
+                update(LibraryItem)
+                .where(
+                    LibraryItem.user_id == principal.user_id,
+                    LibraryItem.read_at.is_(None),
+                    LibraryItem.content_id.in_(accessible_ids),
+                )
+                .values(read_at=utcnow())
+            )
+            session.commit()
+            return result.rowcount or 0
+
+    def request_reanalysis(self, principal: Principal, content_id: UUID, force: bool) -> Job:
+        with self.session_factory() as session:
+            self._row(session, principal, content_id)
+            edited = session.scalar(
+                select(Viewpoint.id)
+                .where(
+                    Viewpoint.user_id == principal.user_id,
+                    Viewpoint.content_id == content_id,
+                    Viewpoint.edited_by_user.is_(True),
+                )
+                .limit(1)
+            )
+            if edited is not None and not force:
+                raise EditedAnalysisError("人工修改会被替换；重新分析必须明确使用 force=true")
+            active = session.scalar(
+                select(Job)
+                .where(
+                    Job.user_id == principal.user_id,
+                    Job.content_id == content_id,
+                    Job.kind == "analyze",
+                    Job.status.in_(["queued", "running"]),
+                )
+                .order_by(Job.created_at.desc())
+                .limit(1)
+            )
+            if active is not None:
+                if force and not active.payload.get("force"):
+                    active.payload = {**active.payload, "force": True}
+                    session.commit()
+                return active
+        return self.job_service.enqueue(
+            principal,
+            "analyze",
+            f"reanalyze:{content_id}:{uuid4()}",
+            content_id=content_id,
+            payload={"force": force},
+        )
+
+    def list_jobs(self, principal: Principal, status: JobStatus | None = None, limit: int = 50) -> list[Job]:
+        if not 1 <= limit <= 100:
+            raise ValueError("任务数量必须在 1 到 100 之间")
+        statement = select(Job).where(Job.user_id == principal.user_id)
+        if status is not None:
+            statement = statement.where(Job.status == status)
+        with self.session_factory() as session:
+            return session.scalars(statement.order_by(Job.created_at.desc(), Job.id.desc()).limit(limit)).all()
+
+    def retry_job(self, principal: Principal, job_id: UUID) -> Job:
+        return self.job_service.retry(principal, job_id)
