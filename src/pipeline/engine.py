@@ -1,39 +1,47 @@
-from abc import ABC, abstractmethod
+from pathlib import Path
+
 from openai import OpenAI
+
+from src.adapters.asr.openai_asr import OpenAIASRProvider
+from src.adapters.llm.openai_compatible import OpenAICompatibleProvider
 from src.config import Config
+from src.schemas.analysis import AnalysisRequest, EvidenceDocument, EvidenceItem
 
-class ASRProvider(ABC):
-    @abstractmethod
-    def transcribe(self, audio_path: str) -> str:
-        pass
 
-class OpenAIWhisperProvider(ASRProvider):
-    def __init__(self):
-        self.client = OpenAI(api_key=Config.OPENAI_API_KEY, base_url=Config.OPENAI_BASE_URL)
-
-    def transcribe(self, audio_path: str) -> str:
-        with open(audio_path, "rb") as audio_file:
-            transcript = self.client.audio.transcriptions.create(
-                model=Config.ASR_MODEL,
-                file=audio_file
-            )
-            return transcript.text
-
-class LLMProvider(ABC):
-    @abstractmethod
-    def summarize(self, text: str) -> str:
-        pass
-
-class OpenAIGPTProvider(LLMProvider):
-    def __init__(self):
-        self.client = OpenAI(api_key=Config.OPENAI_API_KEY, base_url=Config.OPENAI_BASE_URL)
-
-    def summarize(self, text: str) -> str:
-        response = self.client.chat.completions.create(
-            model=Config.LLM_MODEL,
-            messages=[
-                {"role": "system", "content": "你是一个专业的总结助手。请分析提供的视频文字内容，提取其核心观点，以条目形式输出。请确保输出使用 UTF-8 编码，内容清晰、准确，不要包含乱码。"},
-                {"role": "user", "content": text}
-            ]
+class OpenAIWhisperProvider:
+    def __init__(self, client=None):
+        self.provider = OpenAIASRProvider(
+            client or OpenAI(api_key=Config.OPENAI_API_KEY, base_url=Config.OPENAI_BASE_URL),
+            model=Config.ASR_MODEL,
         )
-        return response.choices[0].message.content
+
+    def transcribe(self, audio_path: str) -> str:
+        return self.provider.transcribe(Path(audio_path)).text
+
+
+class OpenAIGPTProvider:
+    def __init__(self, client=None):
+        self.provider = OpenAICompatibleProvider(
+            client or OpenAI(api_key=Config.OPENAI_API_KEY, base_url=Config.OPENAI_BASE_URL),
+            model=Config.LLM_MODEL,
+        )
+
+    def summarize(self, text: str) -> str:
+        paragraphs = [line.strip() for line in text.splitlines() if line.strip()]
+        if not paragraphs:
+            raise ValueError("旧版摘要输入不能为空")
+        result = self.provider.analyze(
+            AnalysisRequest(
+                title="旧版导入",
+                author="历史导入",
+                platform="legacy",
+                published_at=None,
+                document=EvidenceDocument(
+                    items=[
+                        EvidenceItem(evidence_id=f"paragraph:{index}", text=paragraph)
+                        for index, paragraph in enumerate(paragraphs)
+                    ]
+                ),
+            )
+        )
+        return result.summary
