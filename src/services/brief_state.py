@@ -15,7 +15,11 @@ def invalidate_for_content(session: Session, user_id: UUID, content_id: UUID) ->
     content = session.get(Content, content_id)
     if content is None:
         return
-    published_at = content.published_at or content.imported_at
+    published_at = content.published_at
+    if content.published_at_estimated:
+        published_at = content.imported_at
+    if published_at is None:
+        return
     if published_at.tzinfo is None:
         published_at = published_at.replace(tzinfo=UTC)
     brief_date = published_at.astimezone(ZoneInfo(get_settings().timezone)).date()

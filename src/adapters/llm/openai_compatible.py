@@ -5,6 +5,14 @@ import json
 from pydantic import ValidationError
 
 from src.schemas.analysis import AnalysisRequest, AnalysisResult, AnalysisValidationError
+from src.schemas.briefs import BriefRequest, BriefResult, BriefValidationError
+
+
+BRIEF_SYSTEM_PROMPT = """你是个人政经研究简报助手。只能根据输入的结构化观点归纳，不能引入外部事实或投资建议。
+输出 JSON：summary 为当日观点概览，highlights 为重点数组。
+每个 highlight 包含 text 和 viewpoint_id；viewpoint_id 必须逐字使用输入提供的某一个 UUID，
+不可编造、省略或合并成无来源的跨作者结论。统计数量由系统计算，不要输出统计字段。
+所有内容必须明确是 AI 对作者观点的归纳，而非事实断言或原作者原话。"""
 
 
 SYSTEM_PROMPT = """你是政经内容结构化助手。只归纳输入原文，不补充外部事实，不提供投资建议。
@@ -46,3 +54,23 @@ class OpenAICompatibleProvider:
             return AnalysisResult.model_validate(json.loads(content))
         except (json.JSONDecodeError, ValidationError) as error:
             raise AnalysisValidationError("模型返回的 JSON 或观点结构无效，未保存原始响应") from error
+
+    def summarize(self, request: BriefRequest) -> BriefResult:
+        response = self.client.chat.completions.create(
+            model=self.model,
+            messages=[
+                {"role": "system", "content": BRIEF_SYSTEM_PROMPT},
+                {
+                    "role": "user",
+                    "content": json.dumps(request.model_dump(mode="json"), ensure_ascii=False),
+                },
+            ],
+            response_format={"type": "json_object"},
+        )
+        content = response.choices[0].message.content
+        if not isinstance(content, str):
+            raise BriefValidationError("模型没有返回 JSON 文本")
+        try:
+            return BriefResult.model_validate(json.loads(content))
+        except (json.JSONDecodeError, ValidationError) as error:
+            raise BriefValidationError("简报 JSON 无效或重点缺少观点 ID，未保存原始响应") from error

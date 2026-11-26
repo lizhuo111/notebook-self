@@ -168,10 +168,11 @@ def test_scheduler_runs_at_local_seven_and_deduplicates(session_factory, job_ser
     repeated = scheduler.enqueue_due(frozen_now + timedelta(minutes=5))
 
     assert early == []
-    assert len(due) == 1
-    assert repeated[0].id == due[0].id
+    assert [job.kind for job in due] == ["discover", "brief"]
+    assert [job.id for job in repeated] == [job.id for job in due]
+    assert due[1].payload == {"brief_date": "2026-11-26"}
     with session_factory() as session:
-        assert session.query(Job).count() == 1
+        assert session.query(Job).count() == 2
 
 
 def test_manual_sync_uses_request_id_for_idempotency(session_factory, job_service, principal, frozen_now):
