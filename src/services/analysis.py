@@ -99,11 +99,13 @@ class AnalysisService:
                     .order_by(TranscriptSegment.index)
                 ).all()
                 if not segments:
-                    raise AnalysisValidationError("转写没有真实时间段，不能生成带证据的观点")
+                    if content.content_type != "article":
+                        raise AnalysisValidationError("转写没有真实时间段，不能生成带证据的观点")
+                    transcript = None
                 for segment in segments:
                     item = EvidenceItem(evidence_id=f"segment:{segment.index}", text=segment.text)
                     records[item.evidence_id] = EvidenceRecord(item=item, segment=segment)
-            else:
+            if transcript is None:
                 paragraphs = (content.extra_metadata or {}).get("paragraphs")
                 if not isinstance(paragraphs, list) or not all(isinstance(text, str) for text in paragraphs):
                     raise AnalysisValidationError("内容缺少可定位的原文段落，不能伪造观点证据")

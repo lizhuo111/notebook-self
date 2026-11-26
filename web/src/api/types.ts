@@ -151,6 +151,11 @@ export interface ImportedContent {
   visibility: string;
 }
 
+export interface VideoImportedContent extends Omit<ImportedContent, "visibility"> {
+  external_id: string;
+  availability: string;
+}
+
 export interface WechatImportResult {
   url: string;
   content: ImportedContent | null;

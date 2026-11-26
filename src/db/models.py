@@ -120,7 +120,7 @@ class MediaAsset(Base):
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
     content_id: Mapped[UUID] = mapped_column(ForeignKey("contents.id"), index=True)
     kind: Mapped[str] = mapped_column(String(30), default="audio")
-    storage_key: Mapped[str] = mapped_column(Text, unique=True)
+    storage_key: Mapped[str] = mapped_column(Text)
     original_url: Mapped[str | None] = mapped_column(Text, nullable=True)
     mime_type: Mapped[str | None] = mapped_column(String(150), nullable=True)
     sha256: Mapped[str] = mapped_column(String(64), index=True)

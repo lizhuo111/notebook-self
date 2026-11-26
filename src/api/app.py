@@ -1,11 +1,18 @@
-from fastapi import FastAPI
+from pathlib import Path
 
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse
+
+from src.api.deps import get_current_principal
 from src.api.routes import briefs, contents, imports, jobs, sources, videos, viewpoints
+from src.bootstrap import ApplicationServices, build_services
 from src.services.briefs import BriefService
 from src.services.content_queries import ContentQueryService
 from src.services.imports import ImportService
 from src.services.sources import SourceService
 from src.services.viewpoints import ViewpointService
+
+ASSET_SUFFIXES = {".html", ".js", ".css", ".json", ".svg", ".png", ".jpg", ".jpeg", ".webp", ".ico", ".woff", ".woff2", ".map"}
 
 
 def create_app(
@@ -14,13 +21,24 @@ def create_app(
     viewpoint_service: ViewpointService | None = None,
     content_query_service: ContentQueryService | None = None,
     brief_service: BriefService | None = None,
+    *,
+    services: ApplicationServices | None = None,
+    static_dir: Path | None = None,
 ) -> FastAPI:
     app = FastAPI(title="政经观点追踪", version="1.0.0")
-    app.state.source_service = source_service or SourceService()
-    app.state.import_service = import_service or ImportService()
-    app.state.viewpoint_service = viewpoint_service or ViewpointService()
-    app.state.content_query_service = content_query_service or ContentQueryService()
-    app.state.brief_service = brief_service or BriefService()
+    if services is not None:
+        app.state.source_service = services.source_service
+        app.state.import_service = services.import_service
+        app.state.viewpoint_service = services.viewpoint_service
+        app.state.content_query_service = services.content_query_service
+        app.state.brief_service = services.brief_service
+        app.dependency_overrides[get_current_principal] = services.principal
+    else:
+        app.state.source_service = source_service or SourceService()
+        app.state.import_service = import_service or ImportService()
+        app.state.viewpoint_service = viewpoint_service or ViewpointService()
+        app.state.content_query_service = content_query_service or ContentQueryService()
+        app.state.brief_service = brief_service or BriefService()
     app.include_router(sources.router, prefix="/api/v1")
     app.include_router(videos.router, prefix="/api/v1")
     app.include_router(imports.router, prefix="/api/v1")
@@ -28,4 +46,27 @@ def create_app(
     app.include_router(contents.router, prefix="/api/v1")
     app.include_router(briefs.router, prefix="/api/v1")
     app.include_router(jobs.router, prefix="/api/v1")
+
+    @app.get("/api/v1/health", include_in_schema=False)
+    def health():
+        return {"status": "ok"}
+
+    root = (static_dir or Path(__file__).resolve().parents[2] / "web" / "dist").resolve()
+
+    @app.get("/{requested_path:path}", include_in_schema=False)
+    def production_frontend(requested_path: str):
+        if requested_path == "api" or requested_path.startswith("api/"):
+            raise HTTPException(status_code=404, detail="Not Found")
+        candidate = (root / requested_path).resolve()
+        if not candidate.is_relative_to(root):
+            raise HTTPException(status_code=404, detail="Not Found")
+        if requested_path and candidate.is_file():
+            if candidate.suffix.lower() not in ASSET_SUFFIXES:
+                raise HTTPException(status_code=404, detail="Not Found")
+            return FileResponse(candidate)
+        index = root / "index.html"
+        if index.is_file():
+            return FileResponse(index)
+        raise HTTPException(status_code=404, detail="前端尚未构建，请运行 npm --prefix web run build")
+
     return app

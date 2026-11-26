@@ -79,7 +79,7 @@ export const apiClient = {
   listJobs: (status?: JobStatus) => apiRequest<Job[]>(`/jobs${status ? `?status=${status}` : ""}`),
   getJob: (jobId: string) => apiRequest<Job>(`/jobs/${encodeURIComponent(jobId)}`),
   getComparison: (viewpointId: string) =>
-    apiRequest<ViewpointComparison | null>(`/viewpoints/${encodeURIComponent(viewpointId)}/compare`),
+    apiRequest<ViewpointComparison | null>(`/viewpoints/${encodeURIComponent(viewpointId)}/comparison`),
   markRead: (contentId: string) =>
     post<{ id: string; read_at: string | null }>(`/contents/${encodeURIComponent(contentId)}/read`, {}),
   updateViewpoint: (viewpointId: string, update: ViewpointUpdate) =>
@@ -101,7 +101,7 @@ export const apiClient = {
     }),
   syncSubscription: (subscriptionId: string) =>
     post<Pick<Job, "id" | "kind" | "status">>(`/subscriptions/${encodeURIComponent(subscriptionId)}/sync`, {}),
-  importVideo: (url: string) => post<ImportedContent>("/imports/video", { url }),
+  importVideo: (url: string) => post<import("./types").VideoImportedContent>("/imports/video", { url }),
   importWechat: (urls: string[]) => post<WechatImportResult[]>("/imports/wechat", { urls }),
   importLocal: (body: FormData) => apiRequest<ImportedContent>("/imports/local", { method: "POST", body }),
 };

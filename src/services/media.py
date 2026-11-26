@@ -83,6 +83,12 @@ class MediaService:
             if asset is None:
                 return
             storage_key = asset.storage_key
-            self.store.delete(storage_key)
+            remaining_reference = session.scalar(
+                select(MediaAsset.id)
+                .where(MediaAsset.storage_key == storage_key, MediaAsset.id != asset.id)
+                .limit(1)
+            )
+            if remaining_reference is None:
+                self.store.delete(storage_key)
             session.delete(asset)
             session.commit()

@@ -105,3 +105,39 @@ def test_missing_timestamps_preserves_media_and_does_not_enqueue_analysis(pipeli
         assert failed.attempt == 1
         assert "时间段" in failed.last_error
         assert session.scalar(select(Job).where(Job.kind == "analyze")) is None
+
+
+def test_identical_audio_is_shared_until_last_asset_is_cleaned_up(
+    pipeline, content_factory
+):
+    from src.db.models import LibraryItem, MediaAsset, Source
+
+    factory, principal, content, jobs, store, transcripts, worker, handlers, asr = pipeline
+    with factory() as session:
+        source = session.get(Source, content.source_id)
+    second = content_factory(
+        source=source,
+        visibility="public",
+        canonical_url="https://www.youtube.com/watch?v=video-2",
+    )
+    with factory() as session:
+        session.add(LibraryItem(user_id=principal.user_id, content_id=second.id))
+        session.commit()
+
+    media = MediaService(factory, SourceRegistry([FakeSourceAdapter()]), store, jobs)
+    transcripts.media_service = media
+    transcripts.cleanup_media = False
+    first_asset = media.download_content(content.id, principal.user_id)
+    second_asset = media.download_content(second.id, principal.user_id)
+    transcripts.transcribe_content(content.id, user_id=principal.user_id)
+    transcripts.transcribe_content(second.id, user_id=principal.user_id)
+
+    assert first_asset.storage_key == second_asset.storage_key
+    media.cleanup(first_asset.id)
+    with store.open(second_asset.storage_key) as audio:
+        assert audio.read() == b"fake-audio"
+    media.cleanup(second_asset.id)
+    with pytest.raises(FileNotFoundError):
+        store.open(second_asset.storage_key)
+    with factory() as session:
+        assert session.query(MediaAsset).count() == 0

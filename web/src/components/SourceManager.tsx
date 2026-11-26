@@ -2,6 +2,7 @@ import { useState, type FormEvent } from "react";
 
 import { apiClient } from "../api/client";
 import type { Source } from "../api/types";
+import { safeExternalUrl } from "../utils/sourceLinks";
 
 interface SourceManagerProps {
   sources: Source[];
@@ -22,6 +23,7 @@ function SourceEditor({ source, onChanged, onMessage }: {
   const [group, setGroup] = useState(source.group_name);
   const [enabled, setEnabled] = useState(source.enabled);
   const [busy, setBusy] = useState(false);
+  const canonicalUrl = safeExternalUrl(source.canonical_url);
 
   async function save(event: FormEvent) {
     event.preventDefault();
@@ -56,7 +58,7 @@ function SourceEditor({ source, onChanged, onMessage }: {
   return (
     <form className="source-editor" onSubmit={save}>
       <h3>{source.name}</h3>
-      <a href={source.canonical_url} target="_blank" rel="noreferrer">打开博主主页</a>
+      {canonicalUrl && <a href={canonicalUrl} target="_blank" rel="noreferrer noopener">打开博主主页</a>}
       <label>显示名称<input value={alias} onChange={(event) => setAlias(event.target.value)} placeholder={source.name} /></label>
       <label>所属分组<input aria-label={`分组 ${source.name}`} value={group} onChange={(event) => setGroup(event.target.value)} required /></label>
       <label className="checkbox-label">

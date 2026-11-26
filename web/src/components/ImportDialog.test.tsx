@@ -16,7 +16,11 @@ const imported = {
 describe("ImportDialog", () => {
   it("imports a single video and preserves the queued-processing message", async () => {
     const user = userEvent.setup();
-    const importVideo = vi.spyOn(apiClient, "importVideo").mockResolvedValue(imported);
+    const importVideo = vi.spyOn(apiClient, "importVideo").mockResolvedValue({
+      ...imported,
+      external_id: "BV1",
+      availability: "available",
+    });
     render(<ImportDialog onClose={vi.fn()} onImported={vi.fn()} />);
 
     await user.type(screen.getByLabelText("视频链接"), "https://bilibili.com/video/BV1");

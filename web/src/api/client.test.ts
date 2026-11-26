@@ -19,6 +19,19 @@ describe("apiClient", () => {
     );
   });
 
+  it("uses the backend comparison endpoint and the video import response contract", async () => {
+    const fetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
+      new Response(JSON.stringify(null), { status: 200 }));
+    vi.stubGlobal("fetch", fetcher);
+
+    await apiClient.getComparison("viewpoint/1");
+    await apiClient.importVideo("https://video.test/watch/1");
+
+    expect(String(fetcher.mock.calls[0][0])).toBe("/api/v1/viewpoints/viewpoint%2F1/comparison");
+    expect(String(fetcher.mock.calls[1][0])).toBe("/api/v1/imports/video");
+    expect(fetcher.mock.calls[1][1]?.body).toBe(JSON.stringify({ url: "https://video.test/watch/1" }));
+  });
+
   it("surfaces server errors without rendering untrusted content as HTML", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response(
       JSON.stringify({ detail: "<strong>来源不可用</strong>" }),

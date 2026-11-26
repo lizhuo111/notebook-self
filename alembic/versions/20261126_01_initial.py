@@ -195,8 +195,7 @@ def upgrade() -> None:
     sa.Column('size_bytes', sa.Integer(), nullable=False),
     sa.Column('created_at', sa.DateTime(timezone=True), nullable=False),
     sa.ForeignKeyConstraint(['content_id'], ['contents.id'], ),
-    sa.PrimaryKeyConstraint('id'),
-    sa.UniqueConstraint('storage_key')
+    sa.PrimaryKeyConstraint('id')
     )
     op.create_index(op.f('ix_media_assets_content_id'), 'media_assets', ['content_id'], unique=False)
     op.create_index(op.f('ix_media_assets_sha256'), 'media_assets', ['sha256'], unique=False)

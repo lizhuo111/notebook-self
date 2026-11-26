@@ -1,0 +1,145 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime
+
+from sqlalchemy import Engine
+from sqlalchemy.orm import Session, sessionmaker
+
+from src.adapters.articles.base import ArticleExtractor
+from src.adapters.asr.base import ASRProvider
+from src.adapters.asr.registry import ASRRegistry, default_asr_registry
+from src.adapters.sources.registry import SourceRegistry, default_registry
+from src.adapters.storage.base import MediaStore
+from src.adapters.storage.local import LocalMediaStore
+from src.config import Settings, get_settings
+from src.db.models import Job, User
+from src.db.session import SessionLocal, make_engine
+from src.jobs.scheduler import Scheduler
+from src.jobs.service import JobService
+from src.jobs.types import JobHandler
+from src.jobs.worker import Worker
+from src.pipeline.analyze import AnalyzeHandler
+from src.pipeline.brief import BriefHandler
+from src.pipeline.download import DownloadHandler
+from src.pipeline.transcribe import TranscribeHandler
+from src.schemas.analysis import AnalysisProvider
+from src.schemas.auth import Principal
+from src.schemas.briefs import BriefProvider
+from src.services.analysis import AnalysisService
+from src.services.briefs import BriefService
+from src.services.content_queries import ContentQueryService
+from src.services.imports import ImportService
+from src.services.media import MediaService
+from src.services.sources import SourceService
+from src.services.transcripts import TranscriptionService
+from src.services.viewpoints import ViewpointService
+
+
+@dataclass(kw_only=True)
+class ApplicationServices:
+    settings: Settings
+    session_factory: sessionmaker[Session]
+    job_service: JobService
+    source_service: SourceService
+    import_service: ImportService
+    analysis_service: AnalysisService
+    viewpoint_service: ViewpointService
+    content_query_service: ContentQueryService
+    brief_service: BriefService
+    media_service: MediaService
+    transcription_service: TranscriptionService
+    scheduler: Scheduler
+    worker: Worker
+    handlers: dict[str, JobHandler]
+    engine: Engine | None = None
+
+    def principal(self) -> Principal:
+        with self.session_factory() as session:
+            user = session.get(User, self.settings.local_user_id)
+            if user is None:
+                if not self.settings.local_mode:
+                    raise PermissionError("Authentication is required")
+                user = User(
+                    id=self.settings.local_user_id,
+                    display_name=self.settings.local_user_name,
+                    is_local=True,
+                )
+                session.add(user)
+                session.commit()
+            return Principal(user_id=user.id, display_name=user.display_name)
+
+    def close(self) -> None:
+        if self.engine is not None:
+            self.engine.dispose()
+
+
+def build_services(
+    *,
+    settings: Settings | None = None,
+    session_factory: sessionmaker[Session] | None = None,
+    source_registry: SourceRegistry | None = None,
+    asr_registry: ASRRegistry | None = None,
+    analysis_provider: AnalysisProvider | None = None,
+    brief_provider: BriefProvider | None = None,
+    article_extractor: ArticleExtractor | None = None,
+    media_store: MediaStore | None = None,
+) -> ApplicationServices:
+    owned_engine = None
+    if settings is None:
+        settings = get_settings()
+    if session_factory is None:
+        owned_engine = make_engine(settings.database_url)
+        session_factory = sessionmaker(bind=owned_engine, class_=Session, expire_on_commit=False)
+    jobs = JobService(session_factory, lease_seconds=settings.job_lease_seconds)
+    sources = SourceService(session_factory, source_registry, jobs)
+    imports = ImportService(session_factory, article_extractor, jobs)
+    analysis = AnalysisService(session_factory, analysis_provider, settings.chunk_size)
+    viewpoints = ViewpointService(session_factory, analysis)
+    store = media_store or LocalMediaStore(settings.media_dir)
+    media = MediaService(session_factory, source_registry, store, jobs)
+    transcription = TranscriptionService(
+        session_factory,
+        store,
+        asr_registry or default_asr_registry(settings),
+        jobs,
+        settings.cleanup_media_after_transcribe,
+        media,
+    )
+    briefs = BriefService(session_factory, brief_provider, jobs, settings.timezone)
+
+    def discover(job: Job) -> None:
+        if job.subscription_id is None:
+            raise ValueError("发现任务缺少 subscription_id")
+        sources.discover_subscription(job.subscription_id, datetime.now().astimezone())
+
+    handlers: dict[str, JobHandler] = {
+        "discover": discover,
+        "download": DownloadHandler(media),
+        "transcribe": TranscribeHandler(transcription),
+        "analyze": AnalyzeHandler(analysis),
+        "brief": BriefHandler(briefs),
+    }
+    return ApplicationServices(
+        settings=settings,
+        session_factory=session_factory,
+        job_service=jobs,
+        source_service=sources,
+        import_service=imports,
+        analysis_service=analysis,
+        viewpoint_service=viewpoints,
+        content_query_service=ContentQueryService(session_factory, jobs, viewpoints),
+        brief_service=briefs,
+        media_service=media,
+        transcription_service=transcription,
+        scheduler=Scheduler(
+            session_factory,
+            job_service=jobs,
+            timezone_name=settings.timezone,
+            hour=settings.scheduler_hour,
+            minute=settings.scheduler_minute,
+        ),
+        worker=Worker(jobs, heartbeat_interval=settings.job_heartbeat_seconds),
+        handlers=handlers,
+        engine=owned_engine,
+    )

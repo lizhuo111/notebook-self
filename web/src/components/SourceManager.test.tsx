@@ -42,4 +42,14 @@ describe("SourceManager", () => {
     expect(await screen.findByRole("status")).toHaveTextContent("同步任务已排队");
     expect(changed).toHaveBeenCalled();
   });
+
+  it("does not render a homepage link for a non-http source URL", () => {
+    render(<SourceManager
+      sources={[{ ...source, canonical_url: "javascript:alert(1)" }]}
+      onClose={vi.fn()}
+      onChanged={vi.fn()}
+    />);
+
+    expect(screen.queryByRole("link", { name: "打开博主主页" })).not.toBeInTheDocument();
+  });
 });

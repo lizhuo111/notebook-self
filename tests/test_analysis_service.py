@@ -200,3 +200,37 @@ def test_article_uses_original_paragraph_evidence_and_null_prediction_fields(
         assert evidence.transcript_segment_id is None
         assert evidence.start_ms is None
         assert evidence.end_ms is None
+
+
+def test_legacy_article_without_timestamps_uses_paragraph_evidence(
+    engine, principal_factory, content_factory
+):
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    principal = principal_factory()
+    content = content_factory(
+        content_type="article",
+        body_text="历史文章第一段。\n\n未来仍需观察收入。",
+        extra_metadata={"paragraphs": ["历史文章第一段。", "未来仍需观察收入。"]},
+    )
+    with factory() as session:
+        session.add(LibraryItem(user_id=principal.user_id, content_id=content.id))
+        session.add(Transcript(
+            content_id=content.id,
+            text=content.body_text,
+            provider="legacy-import",
+            model="original-text-without-timestamps",
+        ))
+        session.commit()
+    provider = FakeProvider([result_with(evidence_id="paragraph:1", quote="观察收入")])
+    service = AnalysisService(factory, provider)
+
+    service.analyze_content(principal, content.id)
+
+    with factory() as session:
+        evidence = session.scalar(select(Evidence))
+        assert evidence.evidence_key == "paragraph:1"
+        assert evidence.paragraph_index == 1
+        assert evidence.transcript_segment_id is None
+        assert evidence.start_ms is None
+        assert evidence.end_ms is None
+        assert session.scalar(select(Transcript).where(Transcript.content_id == content.id)).text == content.body_text
