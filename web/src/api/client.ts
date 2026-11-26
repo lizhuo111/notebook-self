@@ -8,6 +8,7 @@ import type {
   JobStatus,
   Source,
   ViewpointComparison,
+  ViewpointUpdate,
   WechatImportResult,
 } from "./types";
 
@@ -79,6 +80,17 @@ export const apiClient = {
   getJob: (jobId: string) => apiRequest<Job>(`/jobs/${encodeURIComponent(jobId)}`),
   getComparison: (viewpointId: string) =>
     apiRequest<ViewpointComparison | null>(`/viewpoints/${encodeURIComponent(viewpointId)}/compare`),
+  markRead: (contentId: string) =>
+    post<{ id: string; read_at: string | null }>(`/contents/${encodeURIComponent(contentId)}/read`, {}),
+  updateViewpoint: (viewpointId: string, update: ViewpointUpdate) =>
+    apiRequest<import("./types").Viewpoint>(`/viewpoints/${encodeURIComponent(viewpointId)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(update),
+    }),
+  reanalyzeContent: (contentId: string, force: boolean) =>
+    post<Pick<Job, "id" | "kind" | "status">>(`/contents/${encodeURIComponent(contentId)}/reanalyze`, { force }),
+  retryJob: (jobId: string) => post<Job>(`/jobs/${encodeURIComponent(jobId)}/retry`, {}),
   subscribeSource: (url: string, groupName: string) =>
     post<{ source_id: string; subscription_id: string; discovery_job_id: string }>("/sources", { url, group_name: groupName }),
   updateSubscription: (subscriptionId: string, update: { alias?: string | null; group_name?: string; enabled?: boolean }) =>

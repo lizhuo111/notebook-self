@@ -173,3 +173,43 @@ label { display: grid; gap: 6px; font-size: 12px; line-height: 1.6; }
 .import-results { display: grid; gap: 10px; padding: 0; margin: 16px 0 0; list-style: none; font-size: 12px; }
 .import-results li { padding: 10px; background: var(--canvas); border-radius: 6px; }
 .import-url { display: block; overflow-wrap: anywhere; color: var(--muted); margin-bottom: 6px; }
+
+.detail-actions, .evidence-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.detail-actions { margin: 12px 0 18px; }
+.detail-actions a, .evidence-actions a { color: var(--accent); font-size: 12px; overflow-wrap: anywhere; }
+.detail-tabs { display: flex; margin: 16px 0; border-bottom: 1px solid var(--border); }
+.detail-tabs button { flex: 1; padding: 10px 5px; border: 0; border-bottom: 2px solid transparent; background: transparent; font-size: 12px; }
+.detail-tabs button[aria-selected="true"] { border-color: var(--accent); color: var(--accent); font-weight: 650; }
+.viewpoint-card { padding: 15px 0; border-bottom: 1px solid var(--border); }
+.selected-viewpoint { margin: 0 -10px; padding: 15px 10px; border-left: 3px solid var(--accent); background: var(--accent-soft); }
+.viewpoint-card h3 { margin: 14px 0 8px; }
+.viewpoint-statement { margin: 12px 0; font-size: 14px; line-height: 1.9; }
+.viewpoint-rationale { margin-bottom: 12px; font-size: 12px; line-height: 1.8; }
+.viewpoint-facts { display: grid; grid-template-columns: 70px 1fr; gap: 6px 10px; margin: 14px 0; font-size: 12px; line-height: 1.7; }
+.viewpoint-facts dt { color: var(--muted); }
+.viewpoint-facts dd { margin: 0; }
+.evidence-item { padding: 10px 0; }
+.evidence-item blockquote { margin: 0 0 6px; padding-left: 10px; border-left: 2px solid #c5d6c4; color: #555f57; font-size: 12px; line-height: 1.8; white-space: pre-wrap; overflow-wrap: anywhere; }
+.evidence-actions .text-button { padding-left: 0; font-size: 12px; }
+.viewpoint-edit-form { display: grid; gap: 12px; }
+.viewpoint-edit-form fieldset { display: grid; gap: 10px; padding: 10px; border: 1px solid var(--border); border-radius: 6px; }
+.viewpoint-edit-form legend { color: var(--muted); font-size: 12px; }
+.form-columns { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.detail-comparison { margin-top: 12px; }
+.comparison-columns { display: grid; gap: 16px; }
+.comparison-columns > section { padding: 12px; background: var(--canvas); border-radius: 7px; }
+.confirmation { padding: 14px; margin: 12px 0; border: 1px solid var(--warning); border-radius: 7px; background: #f4ede2; }
+.confirmation p { margin-bottom: 12px; font-size: 12px; line-height: 1.8; }
+.source-paragraph { padding: 12px 8px; border-bottom: 1px solid var(--border); scroll-margin-top: 20px; }
+.source-paragraph h3 { margin-bottom: 8px; color: var(--muted); font-weight: 400; }
+.source-paragraph p { font-size: 13px; line-height: 2; white-space: pre-wrap; overflow-wrap: anywhere; }
+.source-paragraph[data-evidence-active="true"] { border-left: 3px solid var(--accent); background: var(--accent-soft); }
+.content-summary p { font-size: 13px; line-height: 1.9; white-space: pre-wrap; overflow-wrap: anywhere; }
+.job-center .pane-heading { align-items: flex-start; }
+.job-center .pane-heading h2 { font-size: 19px; }
+.job-list { display: grid; gap: 10px; }
+.job-item { padding: 13px; border: 1px solid var(--border); border-radius: 7px; }
+.job-heading { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.job-failed { color: var(--warning); background: #f4ede2; }
+.job-item .error-message { overflow-wrap: anywhere; }
+.job-item .secondary-button { margin-top: 10px; }

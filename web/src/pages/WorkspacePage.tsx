@@ -1,11 +1,13 @@
-import { useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { useCallback, useState } from "react";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 
 import { useSources } from "../api/hooks";
 import { BloggerTimeline } from "../components/BloggerTimeline";
+import { ContentDetail } from "../components/ContentDetail";
 import { ContentTimeline } from "../components/ContentTimeline";
 import { DailyBrief } from "../components/DailyBrief";
 import { ImportDialog } from "../components/ImportDialog";
+import { JobCenter } from "../components/JobCenter";
 import { SourceManager } from "../components/SourceManager";
 import { SourceSidebar } from "../components/SourceSidebar";
 import { useBrief } from "../hooks/useBrief";
@@ -14,6 +16,7 @@ import { workspacePath } from "../routes";
 
 export function WorkspacePage() {
   const { sourceId, contentId } = useParams();
+  const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const { sources, loading: sourcesLoading, error: sourcesError, reload } = useSources();
   const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Shanghai" });
@@ -23,7 +26,13 @@ export function WorkspacePage() {
   const [detailOpen, setDetailOpen] = useState(false);
   const [managerOpen, setManagerOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
+  const [jobsOpen, setJobsOpen] = useState(false);
   const selectedSource = sources.find((source) => source.source_id === sourceId);
+  const selectedViewpointId = searchParams.get("viewpoint") ?? undefined;
+  const onRead = useCallback(() => {
+    reload();
+    contentState.reload();
+  }, [reload, contentState.reload]);
 
   function selectSource(nextSourceId?: string) {
     navigate(workspacePath(nextSourceId));
@@ -48,7 +57,7 @@ export function WorkspacePage() {
         <div className="header-actions">
           <button type="button" className="text-button" onClick={() => setManagerOpen(true)}>添加来源</button>
           <button type="button" className="text-button" onClick={() => setImportOpen(true)}>导入内容</button>
-          <button type="button" className="text-button">同步状态</button>
+          <button type="button" className="text-button" onClick={() => setJobsOpen((value) => !value)} aria-expanded={jobsOpen}>同步状态</button>
           <button
             type="button" className="text-button navigation-toggle"
             aria-expanded={navigationOpen} aria-controls="source-navigation"
@@ -89,10 +98,15 @@ export function WorkspacePage() {
           )}
         </main>
         <aside id="content-detail" className={`detail-pane ${detailOpen ? "pane-open" : ""}`} aria-label="观点详情">
-          <p className="eyebrow">观点与证据</p>
-          <h2>{contentId ? "正在加载内容…" : "选择一条内容"}</h2>
-          {contentId ? <div data-testid={`content-detail-${contentId}`}><p className="state-message">内容详情将在加载后显示。</p></div> : (
-            <p className="state-message">查看 AI 归纳、原始出处和可定位的原文证据。</p>
+          {jobsOpen ? <JobCenter /> : contentId ? (
+            <ContentDetail
+              contentId={contentId}
+              selectedViewpointId={selectedViewpointId}
+              onRead={onRead}
+              onJobCreated={() => setJobsOpen(true)}
+            />
+          ) : (
+            <><p className="eyebrow">观点与证据</p><h2>选择一条内容</h2><p className="state-message">查看 AI 归纳、原始出处和可定位的原文证据。</p></>
           )}
         </aside>
       </div>

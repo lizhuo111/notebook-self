@@ -40,6 +40,19 @@ beforeEach(() => {
     if (String(input).endsWith("/sources")) {
       return new Response(JSON.stringify(sources), { status: 200 });
     }
+    if (String(input).endsWith("/contents/content-1/read")) {
+      return new Response(JSON.stringify({ id: "content-1", read_at: "2026-11-26T03:00:00Z" }), { status: 200 });
+    }
+    if (String(input).endsWith("/contents/content-1")) {
+      return new Response(JSON.stringify({
+        id: "content-1", source_id: "source-1", source_name: "宏观观察站", platform: "youtube",
+        title: "测试内容", content_type: "video", published_at: "2026-11-26T01:30:00Z",
+        published_at_estimated: false, canonical_url: "https://example.test/video", availability: "available",
+        availability_reason: null, summary: null, viewpoints: [], unread: true,
+        added_at: "2026-11-26T02:00:00Z", read_at: null, body_text: null, paragraphs: [], language: "zh",
+        duration_ms: null, transcript: null, analysis: null,
+      }), { status: 200 });
+    }
     if (String(input).includes("/briefs/")) {
       return new Response(JSON.stringify({
         id: null, brief_date: "2026-11-26", status: "ready", summary: "", highlights: [],
