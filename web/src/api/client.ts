@@ -1,0 +1,76 @@
+import type {
+  Brief,
+  ContentDetail,
+  ContentFilters,
+  ContentPage,
+  Job,
+  JobStatus,
+  Source,
+} from "./types";
+
+const API_ROOT = "/api/v1";
+
+export class ApiError extends Error {
+  constructor(message: string, public readonly status: number, options?: ErrorOptions) {
+    super(message, options);
+    this.name = "ApiError";
+  }
+}
+
+export async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const response = await fetch(`${API_ROOT}${path}`, {
+    credentials: "same-origin",
+    ...init,
+    headers: {
+      Accept: "application/json",
+      ...init.headers,
+    },
+  });
+  if (!response.ok) {
+    let message = `请求失败（${response.status}）`;
+    try {
+      const error = await response.json() as { detail?: unknown };
+      if (typeof error.detail === "string") message = error.detail;
+    } catch {
+      // The status-based message is sufficient for a non-JSON error response.
+    }
+    throw new ApiError(message, response.status);
+  }
+  if (response.status === 204) return undefined as T;
+  try {
+    return await response.json() as T;
+  } catch (error) {
+    throw new ApiError("服务返回了无法读取的响应", response.status, { cause: error });
+  }
+}
+
+function post<T>(path: string, body?: unknown): Promise<T> {
+  return apiRequest<T>(path, {
+    method: "POST",
+    ...(body === undefined ? {} : {
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+  });
+}
+
+function contentsPath(filters: ContentFilters): string {
+  const parameters = new URLSearchParams();
+  if (filters.sourceId) parameters.set("source_id", filters.sourceId);
+  if (filters.q) parameters.set("q", filters.q);
+  if (filters.unreadOnly) parameters.set("unread_only", "true");
+  if (filters.contentType) parameters.set("content_type", filters.contentType);
+  if (filters.cursor) parameters.set("cursor", filters.cursor);
+  if (filters.limit) parameters.set("limit", String(filters.limit));
+  const query = parameters.toString();
+  return `/contents${query ? `?${query}` : ""}`;
+}
+
+export const apiClient = {
+  getSources: () => apiRequest<Source[]>("/sources"),
+  listContents: (filters: ContentFilters = {}) => apiRequest<ContentPage>(contentsPath(filters)),
+  getContent: (contentId: string) => apiRequest<ContentDetail>(`/contents/${encodeURIComponent(contentId)}`),
+  getBrief: (date: string) => apiRequest<Brief>(`/briefs/${encodeURIComponent(date)}`),
+  refreshBrief: (date: string) => post<Job>(`/briefs/${encodeURIComponent(date)}/refresh`),
+  listJobs: (status?: JobStatus) => apiRequest<Job[]>(`/jobs${status ? `?status=${status}` : ""}`),
+};

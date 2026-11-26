@@ -1,0 +1,78 @@
+import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import App from "./App";
+import { workspacePath } from "./routes";
+
+const sources = [
+  {
+    source_id: "source-1",
+    subscription_id: "subscription-1",
+    platform: "youtube",
+    name: "宏观观察站",
+    alias: null,
+    group_name: "宏观",
+    enabled: true,
+    canonical_url: "https://example.test/channel",
+    unread_count: 3,
+    last_error: null,
+    last_synced_at: null,
+  },
+  {
+    source_id: "source-2",
+    subscription_id: "subscription-2",
+    platform: "bilibili",
+    name: "财经笔记",
+    alias: null,
+    group_name: "宏观",
+    enabled: false,
+    canonical_url: "https://example.test/space",
+    unread_count: 0,
+    last_error: "上次同步失败",
+    last_synced_at: null,
+  },
+];
+
+beforeEach(() => {
+  window.history.replaceState({}, "", "/timeline/all");
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    if (String(input).endsWith("/sources")) {
+      return new Response(JSON.stringify(sources), { status: 200 });
+    }
+    return new Response(JSON.stringify({ items: [], next_cursor: null }), { status: 200 });
+  }));
+});
+
+describe("workspace routes", () => {
+  it("builds all, source and content routes without ambiguous identifiers", () => {
+    expect(workspacePath()).toBe("/timeline/all");
+    expect(workspacePath("source-1")).toBe("/timeline/sources/source-1");
+    expect(workspacePath("source-1", "content/a b")).toBe(
+      "/timeline/sources/source-1/content/content%2Fa%20b",
+    );
+    expect(workspacePath(undefined, "content-1")).toBe("/timeline/all/content/content-1");
+  });
+
+  it("switches from all updates to a blogger timeline", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(await screen.findByRole("button", { name: "宏观观察站" }));
+
+    expect(await screen.findByTestId("blogger-timeline")).toBeInTheDocument();
+    expect(window.location.pathname).toBe("/timeline/sources/source-1");
+    expect(screen.getByRole("complementary", { name: "观点详情" })).toBeInTheDocument();
+    expect(screen.getByText("上次同步失败")).toBeVisible();
+    expect(screen.queryByTestId("all-updates")).not.toBeInTheDocument();
+  });
+
+  it("keeps the detail role when opening a content route", async () => {
+    window.history.replaceState({}, "", "/timeline/all/content/content-1");
+    render(<App />);
+
+    expect(await screen.findByTestId("all-updates")).toBeInTheDocument();
+    expect(screen.getByRole("complementary", { name: "观点详情" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "全部更新" })).toHaveAttribute("aria-pressed", "true");
+  });
+});
