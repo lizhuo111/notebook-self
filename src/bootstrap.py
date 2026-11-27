@@ -9,17 +9,17 @@ from sqlalchemy.orm import Session, sessionmaker
 from src.adapters.articles.base import ArticleExtractor
 from src.adapters.asr.base import ASRProvider
 from src.adapters.asr.registry import ASRRegistry, default_asr_registry
+from src.adapters.auth.platforms import PlatformSessionStore
 from src.adapters.sources.registry import SourceRegistry, default_registry
 from src.adapters.storage.base import MediaStore
 from src.adapters.storage.local import LocalMediaStore
 from src.config import Settings, get_settings
 from src.db.models import Job, User
-from src.db.session import SessionLocal, make_engine
+from src.db.session import make_session_factory
 from src.jobs.scheduler import Scheduler
 from src.jobs.service import JobService
 from src.jobs.types import JobHandler
 from src.jobs.worker import Worker
-from src.services.health import RuntimeHealth
 from src.pipeline.analyze import AnalyzeHandler
 from src.pipeline.brief import BriefHandler
 from src.pipeline.download import DownloadHandler
@@ -28,10 +28,14 @@ from src.schemas.analysis import AnalysisProvider
 from src.schemas.auth import Principal
 from src.schemas.briefs import BriefProvider
 from src.services.analysis import AnalysisService
+from src.services.bilibili_qr import BilibiliQRService
 from src.services.briefs import BriefService
 from src.services.content_queries import ContentQueryService
+from src.services.health import RuntimeHealth
 from src.services.imports import ImportService
 from src.services.media import MediaService
+from src.services.platform_auth import PlatformAuthService
+from src.services.setup import SetupService
 from src.services.sources import SourceService
 from src.services.transcripts import TranscriptionService
 from src.services.viewpoints import ViewpointService
@@ -50,6 +54,9 @@ class ApplicationServices:
     brief_service: BriefService
     media_service: MediaService
     transcription_service: TranscriptionService
+    setup_service: SetupService
+    platform_auth_service: PlatformAuthService
+    bilibili_qr_service: BilibiliQRService
     scheduler: Scheduler
     worker: Worker
     handlers: dict[str, JobHandler]
@@ -91,15 +98,23 @@ def build_services(
     if settings is None:
         settings = get_settings()
     if session_factory is None:
-        owned_engine = make_engine(settings.database_url)
-        session_factory = sessionmaker(bind=owned_engine, class_=Session, expire_on_commit=False)
+        owned_engine, session_factory = make_session_factory(settings.database_url)
+    session_store = PlatformSessionStore(settings.auth_dir)
+    resolved_registry = source_registry or default_registry(session_store=session_store)
     jobs = JobService(session_factory, lease_seconds=settings.job_lease_seconds)
-    sources = SourceService(session_factory, source_registry, jobs)
+    sources = SourceService(session_factory, resolved_registry, jobs)
     imports = ImportService(session_factory, article_extractor, jobs)
-    analysis = AnalysisService(session_factory, analysis_provider, settings.chunk_size)
-    viewpoints = ViewpointService(session_factory, analysis)
+    analysis = AnalysisService(
+        session_factory,
+        analysis_provider,
+        settings.chunk_size,
+        settings.llm_analysis_attempts,
+        timezone_name=settings.timezone,
+        settings=settings,
+    )
+    viewpoints = ViewpointService(session_factory, analysis, timezone_name=settings.timezone)
     store = media_store or LocalMediaStore(settings.media_dir)
-    media = MediaService(session_factory, source_registry, store, jobs)
+    media = MediaService(session_factory, resolved_registry, store, jobs)
     transcription = TranscriptionService(
         session_factory,
         store,
@@ -108,7 +123,10 @@ def build_services(
         settings.cleanup_media_after_transcribe,
         media,
     )
-    briefs = BriefService(session_factory, brief_provider, jobs, settings.timezone)
+    briefs = BriefService(session_factory, brief_provider, jobs, settings.timezone, settings=settings)
+    setup_service = SetupService(settings)
+    platform_auth_service = PlatformAuthService(session_store)
+    bilibili_qr_service = BilibiliQRService(session_store)
 
     def discover(job: Job) -> None:
         if job.subscription_id is None:
@@ -134,6 +152,9 @@ def build_services(
         brief_service=briefs,
         media_service=media,
         transcription_service=transcription,
+        setup_service=setup_service,
+        platform_auth_service=platform_auth_service,
+        bilibili_qr_service=bilibili_qr_service,
         scheduler=Scheduler(
             session_factory,
             job_service=jobs,

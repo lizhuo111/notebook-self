@@ -12,7 +12,7 @@ import httpx
 from src.adapters.llm.client import create_openai_compatible_client, is_official_openai_base_url
 from src.adapters.media.ffmpeg import ffmpeg_candidate_paths
 from src.config import Settings, get_settings
-from src.jobs.service import sanitize_error
+from src.core.sanitize import sanitize_error
 from src.schemas.setup import (
     ASRSettingsStatus,
     AudioConverterStatus,

@@ -140,7 +140,7 @@ class LocalFunASRProvider:
         runner=subprocess.run,
         lock_path: Path | None = None,
     ):
-        from src.services.file_lock import FileLock
+        from src.core.file_lock import FileLock
 
         self.root = Path(root) if root is not None else get_settings().funasr_root
         self.extractor = extractor or _default_audio_extractor(self.root, runner=runner)

@@ -13,16 +13,17 @@ from src.adapters.storage.base import MediaStore
 from src.adapters.storage.local import LocalMediaStore
 from src.config import get_settings
 from src.db.models import Evidence, MediaAsset, Transcript, TranscriptSegment, User
-from src.db.session import SessionLocal
+from src.db.session import get_default_session_factory
 from src.jobs.service import JobService
+from src.repositories.access import get_owned_content
 from src.schemas.auth import Principal
-from src.services.media import MediaService, owned_content
+from src.services.media import MediaService
 
 
 class TranscriptionService:
     def __init__(
         self,
-        session_factory: sessionmaker[Session] = SessionLocal,
+        session_factory: sessionmaker[Session] | None = None,
         store: MediaStore | None = None,
         registry: ASRRegistry | None = None,
         job_service: JobService | None = None,
@@ -30,12 +31,12 @@ class TranscriptionService:
         media_service: MediaService | None = None,
     ):
         settings = get_settings()
-        self.session_factory = session_factory
+        self.session_factory = session_factory or get_default_session_factory()
         self.store = store or LocalMediaStore(settings.media_dir)
         self.registry = registry or default_asr_registry(settings)
-        self.job_service = job_service or JobService(session_factory)
+        self.job_service = job_service or JobService(self.session_factory)
         self.cleanup_media = settings.cleanup_media_after_transcribe if cleanup_media is None else cleanup_media
-        self.media_service = media_service or MediaService(session_factory, store=self.store, job_service=self.job_service)
+        self.media_service = media_service or MediaService(self.session_factory, store=self.store, job_service=self.job_service)
 
     def _ensure_analysis_job(self, session: Session, user_id: UUID, content_id: UUID) -> None:
         user = session.get(User, user_id)
@@ -59,7 +60,7 @@ class TranscriptionService:
         user_id = user_id or get_settings().local_user_id
         provider = self.registry.get(provider_name)
         with self.session_factory() as session:
-            content = owned_content(session, user_id, content_id)
+            content = get_owned_content(session, user_id, content_id)
             if content is None:
                 raise PermissionError("内容不存在或当前用户无权访问")
             transcript = session.scalar(select(Transcript).where(Transcript.content_id == content.id))

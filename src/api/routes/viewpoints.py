@@ -1,10 +1,9 @@
 from typing import Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, Query, Request
 
 from src.api.deps import get_current_principal
-from src.schemas.analysis import AnalysisValidationError
 from src.schemas.auth import Principal
 from src.schemas.viewpoints import (
     TopicSummary,
@@ -13,7 +12,7 @@ from src.schemas.viewpoints import (
     ViewpointUpdate,
     ViewpointView,
 )
-from src.services.viewpoints import ViewpointNotFoundError, ViewpointService
+from src.services.viewpoints import ViewpointService
 
 
 router = APIRouter(tags=["viewpoints"])
@@ -59,13 +58,8 @@ def update_viewpoint(
     principal: Principal = Depends(get_current_principal),
     service: ViewpointService = Depends(get_viewpoint_service),
 ):
-    try:
-        updated = service.update(principal, viewpoint_id, payload)
-        return service.get_view(principal, updated.id)
-    except ViewpointNotFoundError as error:
-        raise HTTPException(status_code=404, detail="观点不存在") from error
-    except AnalysisValidationError as error:
-        raise HTTPException(status_code=400, detail=str(error)) from error
+    updated = service.update(principal, viewpoint_id, payload)
+    return service.get_view(principal, updated.id)
 
 
 @router.get("/viewpoints/{viewpoint_id}/comparison", response_model=ViewpointComparison | None)
@@ -74,7 +68,4 @@ def compare_viewpoint(
     principal: Principal = Depends(get_current_principal),
     service: ViewpointService = Depends(get_viewpoint_service),
 ):
-    try:
-        return service.compare(principal, viewpoint_id)
-    except ViewpointNotFoundError as error:
-        raise HTTPException(status_code=404, detail="观点不存在") from error
+    return service.compare(principal, viewpoint_id)

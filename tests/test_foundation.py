@@ -70,3 +70,47 @@ def test_private_owner_content_hash_is_unique(content_factory, source_factory, u
 
 def test_no_viewpoint_version_model_exists(engine):
     assert not inspect(engine).has_table("viewpoint_versions")
+
+
+def test_importing_app_and_services_has_no_database_side_effects(tmp_path):
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    env = os.environ.copy()
+    db_path = tmp_path / "should-not-exist.db"
+    env["DATABASE_URL"] = f"sqlite:///{db_path.as_posix()}"
+    env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1])
+    code = (
+        "import src.db.session, src.api.app, src.services.sources, src.bootstrap; "
+        "assert src.db.session.get_default_engine.cache_info().currsize == 0"
+    )
+    result = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr
+    assert not db_path.exists()
+
+
+def test_build_services_propagates_injected_settings_without_global_leaks(tmp_path):
+    from src.bootstrap import build_services
+    from src.config import Settings
+
+    auth_dir = tmp_path / "custom-auth"
+    settings = Settings(
+        _env_file=None,
+        database_url=f"sqlite:///{(tmp_path / 'injected.db').as_posix()}",
+        timezone="UTC",
+        auth_dir=auth_dir,
+    )
+    services = build_services(settings=settings)
+    try:
+        assert services.brief_service.timezone.key == "UTC"
+        assert services.analysis_service.timezone_name == "UTC"
+        assert services.viewpoint_service.timezone_name == "UTC"
+        assert services.platform_auth_service.store.root == auth_dir
+        assert services.bilibili_qr_service.store.root == auth_dir
+        for adapter in services.source_service.registry.adapters:
+            assert adapter.session_store.root == auth_dir
+    finally:
+        services.close()
+

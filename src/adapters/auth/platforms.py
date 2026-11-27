@@ -9,6 +9,8 @@ from http.cookiejar import Cookie, CookieJar
 from pathlib import Path
 from typing import Any
 
+from src.core.errors import AppError
+
 
 @dataclass(frozen=True)
 class PlatformSpec:
@@ -24,8 +26,8 @@ PLATFORM_SPECS = {
 }
 
 
-class PlatformAuthError(RuntimeError):
-    pass
+class PlatformAuthError(AppError, RuntimeError):
+    status_code = 400
 
 
 def platform_spec(platform: str) -> PlatformSpec:

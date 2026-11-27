@@ -103,3 +103,18 @@
 - 前端单元测试：`npm test -- --run` → **22 test files / 121 passed**
 - 前端类型检查与生产构建：`npm run build` (`tsc --noEmit && vite build`) → **通过**
 
+---
+
+## 阶段二：代码结构重构进度（R1–R5）
+
+> 前置保护提交：`95a41f3` (`chore: checkpoint P0/P1 fixes before structural refactoring`)
+
+| 编号 | 顺序 | 模块 | 状态 | 备注 |
+| :---: | :---: | :--- | :---: | :--- |
+| R1 | Step 1 | 建立 `src/core/`、`src/repositories/access.py`、`src/domain/evidence.py` + 消除列表 N+1 | ✅ 已完成 | 0 反向依赖，权限收口唯一真相源，240 passed |
+| R4 | Step 2 | 统一领域异常 `src/core/errors.py` 与 FastAPI 全局错误映射 | ✅ 已完成 | 唯一 `AppError` 处理器，路由瘦身，240+4 passed |
+| R2 | Step 3 | 消除导入期全局副作用，收敛组合根到 `bootstrap.py` | ✅ 已完成 | 惰性 `session.py`，`Settings` 全链路显式注入，242+4 passed |
+| R3 | Step 4 | 拆分 `src/services/sources/` 与 `src/adapters/sources/zhihu/` | 🔄 进行中 | 拆分两大 600 行上帝模块 |
+| R5 | Step 5 | 拆分 `ImportDialog.tsx`（已委派 Codex 并行）+ 清理僵尸代码 | 🔄 进行中 | 前端拆分并行进行，后端清理待 Step 5 |
+
+

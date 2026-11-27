@@ -4,38 +4,25 @@ import mimetypes
 from tempfile import TemporaryDirectory
 from uuid import UUID, uuid4
 
-from sqlalchemy import or_, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from src.adapters.sources.registry import SourceRegistry, default_registry
 from src.adapters.storage.base import MediaStore
 from src.adapters.storage.local import LocalMediaStore
 from src.config import get_settings
-from src.db.models import Content, Job, LibraryItem, MediaAsset, Source, User
-from src.db.session import SessionLocal
+from src.core.file_lock import FileLock
+from src.db.models import Content, Job, MediaAsset, User
+from src.db.session import get_default_session_factory
 from src.jobs.service import JobService
+from src.repositories.access import get_owned_content as owned_content
 from src.schemas.auth import Principal
-from src.services.file_lock import FileLock
-
-
-def owned_content(session: Session, user_id: UUID, content_id: UUID) -> Content | None:
-    return session.scalar(
-        select(Content)
-        .join(LibraryItem, LibraryItem.content_id == Content.id)
-        .join(Source, Source.id == Content.source_id)
-        .where(
-            Content.id == content_id,
-            LibraryItem.user_id == user_id,
-            or_(Content.visibility == "public", Content.owner_user_id == user_id),
-            or_(Source.visibility == "public", Source.owner_user_id == user_id),
-        )
-    )
 
 
 class MediaService:
     def __init__(
         self,
-        session_factory: sessionmaker[Session] = SessionLocal,
+        session_factory: sessionmaker[Session] | None = None,
         registry: SourceRegistry | None = None,
         store: MediaStore | None = None,
         job_service: JobService | None = None,
@@ -43,10 +30,10 @@ class MediaService:
         from pathlib import Path
 
         settings = get_settings()
-        self.session_factory = session_factory
+        self.session_factory = session_factory or get_default_session_factory()
         self.registry = registry or default_registry()
         self.store = store or LocalMediaStore(settings.media_dir)
-        self.job_service = job_service or JobService(session_factory)
+        self.job_service = job_service or JobService(self.session_factory)
         lock_root = self.store.root if isinstance(self.store, LocalMediaStore) else settings.media_dir
         self._reference_lock = FileLock(Path(lock_root) / ".references.lock")
 

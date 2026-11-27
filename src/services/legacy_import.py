@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from src.db.base import utcnow
 from src.db.models import Analysis, Content, LibraryItem, Source, Subscription, Transcript
-from src.db.session import SessionLocal
+from src.db.session import get_default_session_factory
 from src.schemas.auth import Principal
 
 
@@ -22,8 +22,8 @@ class LegacyImportResult:
 
 
 class LegacyImporter:
-    def __init__(self, session_factory: sessionmaker[Session] = SessionLocal):
-        self.session_factory = session_factory
+    def __init__(self, session_factory: sessionmaker[Session] | None = None):
+        self.session_factory = session_factory or get_default_session_factory()
 
     @staticmethod
     def _hash(value: str) -> str:

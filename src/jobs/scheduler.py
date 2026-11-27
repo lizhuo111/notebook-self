@@ -8,7 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from src.db.models import Job, Subscription, User
-from src.db.session import SessionLocal
+from src.db.session import get_default_session_factory
 from src.jobs.service import JobService
 from src.schemas.auth import Principal
 
@@ -16,15 +16,15 @@ from src.schemas.auth import Principal
 class Scheduler:
     def __init__(
         self,
-        session_factory: sessionmaker[Session] = SessionLocal,
+        session_factory: sessionmaker[Session] | None = None,
         *,
         job_service: JobService | None = None,
         timezone_name: str = "Asia/Shanghai",
         hour: int = 7,
         minute: int = 0,
     ):
-        self.session_factory = session_factory
-        self.job_service = job_service or JobService(session_factory)
+        self.session_factory = session_factory or get_default_session_factory()
+        self.job_service = job_service or JobService(self.session_factory)
         self.timezone = ZoneInfo(timezone_name)
         self.hour = hour
         self.minute = minute

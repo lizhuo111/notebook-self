@@ -45,16 +45,14 @@ async def import_local(
 ):
     try:
         text = (await file.read()).decode("utf-8-sig")
-        content = service.import_local(
-            principal,
-            file.filename or "本地文章.txt",
-            text,
-            source_name,
-            source_url=source_url,
-            published_at=published_at,
-        )
-        return ImportedContentView.model_validate(content)
     except UnicodeDecodeError as error:
         raise HTTPException(status_code=400, detail="本地文件必须使用 UTF-8 编码") from error
-    except ArticleExtractionError as error:
-        raise HTTPException(status_code=400, detail=str(error)) from error
+    content = service.import_local(
+        principal,
+        file.filename or "本地文章.txt",
+        text,
+        source_name,
+        source_url=source_url,
+        published_at=published_at,
+    )
+    return ImportedContentView.model_validate(content)

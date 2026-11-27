@@ -6,8 +6,9 @@ from threading import Event, Thread
 import time
 from uuid import uuid4
 
+from src.core.sanitize import sanitize_error
 from src.db.base import utcnow
-from src.jobs.service import JobService, sanitize_error
+from src.jobs.service import JobService
 from src.jobs.types import JobHandler, JobLeaseError, UnknownJobKindError
 from src.logging_config import get_logger
 

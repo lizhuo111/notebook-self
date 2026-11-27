@@ -1,6 +1,5 @@
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, Request, status
 
-from src.adapters.sources.registry import UnsupportedSourceError
 from src.api.deps import get_current_principal
 from src.schemas.auth import Principal
 from src.schemas.sources import ZhihuAnswersImportRequest, ZhihuImportRequest
@@ -28,11 +27,8 @@ def import_zhihu(
     principal: Principal = Depends(get_current_principal),
 ):
     service: SourceService = request.app.state.source_service
-    try:
-        content = service.import_article(principal, payload.url)
-        return _content_view(content)
-    except UnsupportedSourceError as error:
-        raise HTTPException(status_code=400, detail=str(error)) from error
+    content = service.import_article(principal, payload.url)
+    return _content_view(content)
 
 
 @router.post("/imports/zhihu/answers", status_code=status.HTTP_201_CREATED)

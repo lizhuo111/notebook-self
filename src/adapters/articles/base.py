@@ -5,7 +5,10 @@ from datetime import datetime
 from typing import Protocol
 
 
-class ArticleExtractionError(ValueError):
+from src.core.errors import DomainValidationError
+
+
+class ArticleExtractionError(DomainValidationError):
     pass
 
 

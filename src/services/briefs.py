@@ -6,16 +6,17 @@ from datetime import UTC, date, datetime, time
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import case, or_, select
+from sqlalchemy import case, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from src.adapters.llm.client import create_openai_compatible_client
 from src.adapters.llm.openai_compatible import OpenAICompatibleProvider
-from src.config import get_settings
+from src.config import Settings, get_settings
 from src.db.base import utcnow
 from src.db.models import Content, DailyBrief, Job, LibraryItem, Source, Viewpoint
-from src.db.session import SessionLocal
+from src.db.session import get_default_session_factory
 from src.jobs.service import JobService
+from src.repositories.access import accessible_content_filters
 from src.schemas.auth import Principal
 from src.schemas.briefs import (
     BriefHighlight,
@@ -30,19 +31,22 @@ from src.schemas.briefs import (
 class BriefService:
     def __init__(
         self,
-        session_factory: sessionmaker[Session] = SessionLocal,
+        session_factory: sessionmaker[Session] | None = None,
         provider: BriefProvider | None = None,
         job_service: JobService | None = None,
         timezone_name: str | None = None,
+        *,
+        settings: Settings | None = None,
     ):
-        self.session_factory = session_factory
+        self.session_factory = session_factory or get_default_session_factory()
         self.provider = provider
-        self.job_service = job_service or JobService(session_factory)
-        self.timezone = ZoneInfo(timezone_name or get_settings().timezone)
+        self.job_service = job_service or JobService(self.session_factory)
+        self._settings = settings
+        self.timezone = ZoneInfo(timezone_name or (settings or get_settings()).timezone)
 
     def _get_provider(self) -> BriefProvider:
         if self.provider is None:
-            settings = get_settings()
+            settings = self._settings or get_settings()
             client = create_openai_compatible_client(
                 api_key=settings.effective_llm_api_key,
                 base_url=settings.effective_llm_base_url,
@@ -71,9 +75,7 @@ class BriefService:
                 .join(LibraryItem, LibraryItem.content_id == Content.id)
                 .join(Source, Source.id == Content.source_id)
                 .where(
-                    LibraryItem.user_id == principal.user_id,
-                    or_(Content.visibility == "public", Content.owner_user_id == principal.user_id),
-                    or_(Source.visibility == "public", Source.owner_user_id == principal.user_id),
+                    *accessible_content_filters(principal.user_id),
                     effective_date >= start,
                     effective_date < end,
                 )

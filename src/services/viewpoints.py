@@ -6,8 +6,15 @@ from uuid import UUID
 from sqlalchemy import and_, case, delete, func, or_, select
 from sqlalchemy.orm import Session, sessionmaker
 
+from src.core.errors import NotFoundError
 from src.db.models import Content, Evidence, LibraryItem, Source, Viewpoint
-from src.db.session import SessionLocal
+from src.db.session import get_default_session_factory
+from src.domain.evidence import load_evidence_input, validate_evidence
+from src.repositories.access import (
+    accessible_content_filters,
+    batch_evidence_by_viewpoint,
+    get_owned_content,
+)
 from src.schemas.analysis import normalize_topic
 from src.schemas.auth import Principal
 from src.schemas.viewpoints import (
@@ -18,30 +25,31 @@ from src.schemas.viewpoints import (
     ViewpointUpdate,
     ViewpointView,
 )
-from src.services.analysis import AnalysisService
 from src.services.brief_state import invalidate_for_content
-from src.services.media import owned_content
 
 
-class ViewpointNotFoundError(LookupError):
+class ViewpointNotFoundError(NotFoundError):
     pass
 
 
 class ViewpointService:
     def __init__(
         self,
-        session_factory: sessionmaker[Session] = SessionLocal,
-        analysis_service: AnalysisService | None = None,
+        session_factory: sessionmaker[Session] | None = None,
+        analysis_service=None,
+        *,
+        timezone_name: str | None = None,
     ):
-        self.session_factory = session_factory
-        self.analysis_service = analysis_service or AnalysisService(session_factory)
+        self.session_factory = session_factory or get_default_session_factory()
+        self.analysis_service = analysis_service
+        self.timezone_name = timezone_name
 
     @staticmethod
     def _owned(session: Session, principal: Principal, viewpoint_id: UUID) -> Viewpoint:
         viewpoint = session.scalar(
             select(Viewpoint).where(Viewpoint.id == viewpoint_id, Viewpoint.user_id == principal.user_id)
         )
-        if viewpoint is None or owned_content(session, principal.user_id, viewpoint.content_id) is None:
+        if viewpoint is None or get_owned_content(session, principal.user_id, viewpoint.content_id) is None:
             raise ViewpointNotFoundError("观点不存在")
         return viewpoint
 
@@ -96,9 +104,7 @@ class ViewpointService:
                 .join(Source, Source.id == Content.source_id)
                 .where(
                     Viewpoint.user_id == principal.user_id,
-                    LibraryItem.user_id == principal.user_id,
-                    or_(Content.visibility == "public", Content.owner_user_id == principal.user_id),
-                    or_(Source.visibility == "public", Source.owner_user_id == principal.user_id),
+                    *accessible_content_filters(principal.user_id),
                 )
                 .group_by(Viewpoint.topic_key)
                 .order_by(func.count(Viewpoint.id).desc(), func.max(Content.published_at).desc().nulls_last(), Viewpoint.topic_key)
@@ -136,9 +142,7 @@ class ViewpointService:
             .join(Source, Source.id == Content.source_id)
             .where(
                 Viewpoint.user_id == principal.user_id,
-                LibraryItem.user_id == principal.user_id,
-                or_(Content.visibility == "public", Content.owner_user_id == principal.user_id),
-                or_(Source.visibility == "public", Source.owner_user_id == principal.user_id),
+                *accessible_content_filters(principal.user_id),
             )
         )
         if topic_key is not None and topic_key.strip():
@@ -167,18 +171,7 @@ class ViewpointService:
         with self.session_factory() as session:
             rows = session.execute(statement).all()
             viewpoint_ids = [viewpoint.id for viewpoint, _, _ in rows]
-            evidence_rows = (
-                session.scalars(
-                    select(Evidence)
-                    .where(Evidence.viewpoint_id.in_(viewpoint_ids))
-                    .order_by(Evidence.viewpoint_id, Evidence.created_at, Evidence.id)
-                ).all()
-                if viewpoint_ids
-                else []
-            )
-            evidence_by_viewpoint: dict[UUID, list[Evidence]] = {}
-            for item in evidence_rows:
-                evidence_by_viewpoint.setdefault(item.viewpoint_id, []).append(item)
+            evidence_by_viewpoint = batch_evidence_by_viewpoint(session, viewpoint_ids)
             results: list[ViewpointFeedItem] = []
             for viewpoint, content, source in rows:
                 base = self._serialize(session, viewpoint, evidence_by_viewpoint.get(viewpoint.id, []))
@@ -202,12 +195,9 @@ class ViewpointService:
     def update(self, principal: Principal, viewpoint_id: UUID, update: ViewpointUpdate) -> Viewpoint:
         with self.session_factory() as session:
             viewpoint = self._owned(session, principal, viewpoint_id)
-            content_id = viewpoint.content_id
-        prepared = self.analysis_service._load_input(principal, content_id)
-        for evidence in update.evidence:
-            self.analysis_service._validate_evidence(evidence, prepared.records)
-        with self.session_factory() as session:
-            viewpoint = self._owned(session, principal, viewpoint_id)
+            prepared = load_evidence_input(session, principal.user_id, viewpoint.content_id)
+            for evidence in update.evidence:
+                validate_evidence(evidence, prepared.records)
             viewpoint.type = update.type
             viewpoint.topic_key = normalize_topic(update.topic_label)
             viewpoint.topic_label = update.topic_label
@@ -236,7 +226,7 @@ class ViewpointService:
                         source_url=prepared.content.canonical_url,
                     )
                 )
-            invalidate_for_content(session, principal.user_id, viewpoint.content_id)
+            invalidate_for_content(session, principal.user_id, viewpoint.content_id, timezone_name=self.timezone_name)
             session.commit()
             return viewpoint
 
@@ -250,7 +240,7 @@ class ViewpointService:
             if row is None:
                 raise ViewpointNotFoundError("观点不存在")
             current, current_content = row
-            if owned_content(session, principal.user_id, current.content_id) is None:
+            if get_owned_content(session, principal.user_id, current.content_id) is None:
                 raise ViewpointNotFoundError("观点不存在")
             if current.type != "prediction" or current_content.published_at is None:
                 return None
@@ -261,13 +251,11 @@ class ViewpointService:
                 .join(Source, Source.id == Content.source_id)
                 .where(
                     Viewpoint.user_id == principal.user_id,
-                    LibraryItem.user_id == principal.user_id,
+                    *accessible_content_filters(principal.user_id),
                     Viewpoint.type == "prediction",
                     Viewpoint.topic_key == current.topic_key,
                     Content.source_id == current_content.source_id,
                     Content.id != current_content.id,
-                    or_(Content.visibility == "public", Content.owner_user_id == principal.user_id),
-                    or_(Source.visibility == "public", Source.owner_user_id == principal.user_id),
                     Content.published_at.is_not(None),
                     or_(
                         Content.published_at < current_content.published_at,

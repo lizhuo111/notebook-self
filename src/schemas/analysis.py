@@ -7,8 +7,10 @@ from typing import Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from src.core.errors import DomainValidationError
 
-class AnalysisValidationError(ValueError):
+
+class AnalysisValidationError(DomainValidationError):
     pass
 
 

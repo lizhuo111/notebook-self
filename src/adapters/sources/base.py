@@ -5,10 +5,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Protocol
 
+from src.core.errors import UpstreamUnavailableError
 from src.db.models import Content, Source
 
 
-class SourceError(RuntimeError):
+class SourceError(UpstreamUnavailableError):
     status_code = 502
 
 

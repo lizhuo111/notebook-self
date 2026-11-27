@@ -10,10 +10,16 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 from sqlalchemy import and_, or_, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
+from src.core.errors import NotFoundError
 from src.db.base import utcnow
-from src.db.models import Analysis, Content, Job, LibraryItem, Source, Subscription, Transcript, TranscriptSegment, Viewpoint
-from src.db.session import SessionLocal
+from src.db.models import Analysis, Content, Evidence, Job, LibraryItem, Source, Subscription, Transcript, TranscriptSegment, Viewpoint
+from src.db.session import get_default_session_factory
 from src.jobs.service import JobService
+from src.repositories.access import (
+    accessible_content_filters,
+    accessible_source_filter,
+    batch_evidence_by_viewpoint,
+)
 from src.schemas.auth import Principal
 from src.schemas.contents import (
     AnalysisView,
@@ -31,7 +37,7 @@ from src.services.analysis import EditedAnalysisError
 from src.services.viewpoints import ViewpointService
 
 
-class ContentNotFoundError(LookupError):
+class ContentNotFoundError(NotFoundError):
     pass
 
 
@@ -45,13 +51,13 @@ class CursorPayload(BaseModel):
 class ContentQueryService:
     def __init__(
         self,
-        session_factory: sessionmaker[Session] = SessionLocal,
+        session_factory: sessionmaker[Session] | None = None,
         job_service: JobService | None = None,
         viewpoint_service: ViewpointService | None = None,
     ):
-        self.session_factory = session_factory
-        self.job_service = job_service or JobService(session_factory)
-        self.viewpoint_service = viewpoint_service or ViewpointService(session_factory)
+        self.session_factory = session_factory or get_default_session_factory()
+        self.job_service = job_service or JobService(self.session_factory)
+        self.viewpoint_service = viewpoint_service or ViewpointService(self.session_factory)
 
     @staticmethod
     def _base(principal: Principal):
@@ -59,11 +65,7 @@ class ContentQueryService:
             select(Content, LibraryItem, Source)
             .join(LibraryItem, LibraryItem.content_id == Content.id)
             .join(Source, Source.id == Content.source_id)
-            .where(
-                LibraryItem.user_id == principal.user_id,
-                or_(Content.visibility == "public", Content.owner_user_id == principal.user_id),
-                or_(Source.visibility == "public", Source.owner_user_id == principal.user_id),
-            )
+            .where(*accessible_content_filters(principal.user_id))
         )
 
     @staticmethod
@@ -114,6 +116,7 @@ class ContentQueryService:
         source: Source,
         analysis: Analysis | None,
         viewpoints: list[Viewpoint] | None = None,
+        evidence_by_viewpoint: dict[UUID, list[Evidence]] | None = None,
     ) -> ContentListItem:
         if viewpoints is None:
             viewpoints = session.scalars(
@@ -121,6 +124,8 @@ class ContentQueryService:
                 .where(Viewpoint.user_id == membership.user_id, Viewpoint.content_id == content.id)
                 .order_by(Viewpoint.position)
             ).all()
+        if evidence_by_viewpoint is None:
+            evidence_by_viewpoint = batch_evidence_by_viewpoint(session, (viewpoint.id for viewpoint in viewpoints))
         return ContentListItem(
             id=content.id,
             source_id=source.id,
@@ -134,7 +139,10 @@ class ContentQueryService:
             availability=content.availability,
             availability_reason=content.availability_reason,
             summary=analysis.summary if analysis else None,
-            viewpoints=[self.viewpoint_service._serialize(session, viewpoint) for viewpoint in viewpoints],
+            viewpoints=[
+                self.viewpoint_service._serialize(session, viewpoint, evidence_by_viewpoint.get(viewpoint.id, []))
+                for viewpoint in viewpoints
+            ],
             unread=membership.read_at is None,
             added_at=membership.added_at,
             read_at=membership.read_at,
@@ -188,6 +196,7 @@ class ContentQueryService:
             viewpoints_by_content: dict[UUID, list[Viewpoint]] = {}
             for viewpoint in viewpoints:
                 viewpoints_by_content.setdefault(viewpoint.content_id, []).append(viewpoint)
+            evidence_by_viewpoint = batch_evidence_by_viewpoint(session, (viewpoint.id for viewpoint in viewpoints))
             items = [
                 self._list_item(
                     session,
@@ -196,6 +205,7 @@ class ContentQueryService:
                     source,
                     analysis_by_content.get(content.id),
                     viewpoints_by_content.get(content.id, []),
+                    evidence_by_viewpoint,
                 )
                 for content, membership, source in rows
             ]
@@ -253,11 +263,11 @@ class ContentQueryService:
     def mark_all_read(self, principal: Principal, source_id: UUID) -> int:
         accessible_ids = (
             select(Content.id)
+            .join(LibraryItem, LibraryItem.content_id == Content.id)
             .join(Source, Source.id == Content.source_id)
             .where(
                 Content.source_id == source_id,
-                or_(Content.visibility == "public", Content.owner_user_id == principal.user_id),
-                or_(Source.visibility == "public", Source.owner_user_id == principal.user_id),
+                *accessible_content_filters(principal.user_id),
             )
         )
         with self.session_factory() as session:

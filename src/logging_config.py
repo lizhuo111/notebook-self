@@ -4,7 +4,7 @@ import logging
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
-from src.jobs.service import sanitize_error
+from src.core.sanitize import sanitize_error
 
 ROOT_LOGGER_NAME = "notebook_self"
 LOG_FORMAT = "%(asctime)s %(levelname)s [%(name)s] %(message)s"

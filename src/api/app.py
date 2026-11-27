@@ -82,14 +82,12 @@ def create_app(
         )
 
     app.state.runtime_health = services.health if services is not None else None
-    app.state.setup_service = SetupService(services.settings if services is not None else None)
-    app.state.platform_auth_service = PlatformAuthService(
-        PlatformSessionStore(services.settings.auth_dir) if services is not None else None
-    )
-    app.state.bilibili_qr_service = BilibiliQRService(
-        PlatformSessionStore(services.settings.auth_dir) if services is not None else None
-    )
+    app.state.settings = runtime_settings
+    app.state.session_factory = services.session_factory if services is not None else None
     if services is not None:
+        app.state.setup_service = services.setup_service
+        app.state.platform_auth_service = services.platform_auth_service
+        app.state.bilibili_qr_service = services.bilibili_qr_service
         app.state.source_service = services.source_service
         app.state.import_service = services.import_service
         app.state.viewpoint_service = services.viewpoint_service
@@ -97,6 +95,9 @@ def create_app(
         app.state.brief_service = services.brief_service
         app.dependency_overrides[get_current_principal] = services.principal
     else:
+        app.state.setup_service = SetupService()
+        app.state.platform_auth_service = PlatformAuthService()
+        app.state.bilibili_qr_service = BilibiliQRService()
         app.state.source_service = source_service or SourceService()
         app.state.import_service = import_service or ImportService()
         app.state.viewpoint_service = viewpoint_service or ViewpointService()
@@ -113,15 +114,10 @@ def create_app(
     app.include_router(setup.router, prefix="/api/v1")
     app.include_router(platform_auth.router, prefix="/api/v1")
 
-    from src.adapters.auth.platforms import PlatformAuthError
-    from src.adapters.sources.base import SourceError
+    from src.core.errors import AppError
 
-    @app.exception_handler(PlatformAuthError)
-    def platform_auth_error(_, error: PlatformAuthError):
-        return JSONResponse(status_code=400, content={"detail": str(error)})
-
-    @app.exception_handler(SourceError)
-    def source_error(_, error: SourceError):
+    @app.exception_handler(AppError)
+    def handle_app_error(_, error: AppError):
         return JSONResponse(status_code=error.status_code, content={"detail": str(error)})
 
     @app.get("/api/v1/health", include_in_schema=False)

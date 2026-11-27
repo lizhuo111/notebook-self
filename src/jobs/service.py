@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import re
 from datetime import datetime, timedelta
 from uuid import UUID, uuid4
 
@@ -8,9 +7,10 @@ from sqlalchemy import and_, case, exists, not_, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, aliased, sessionmaker
 
+from src.core.sanitize import sanitize_error
 from src.db.base import utcnow
 from src.db.models import Job
-from src.db.session import SessionLocal
+from src.db.session import get_default_session_factory
 from src.jobs.types import JobLeaseError
 from src.schemas.auth import Principal
 
@@ -25,24 +25,9 @@ KIND_PRIORITY: dict[str, int] = {
 }
 
 
-def sanitize_error(error: BaseException | str) -> str:
-    text = str(error) or error.__class__.__name__ if isinstance(error, BaseException) else str(error)
-    text = re.sub(
-        r"(?i)\b(cookie|set-cookie|authorization)\s*:\s*[^\r\n]+",
-        lambda match: f"{match.group(1)}: [redacted]",
-        text,
-    )
-    text = re.sub(
-        r"(?i)\b(api[_-]?key|token|password|secret)(\s*[:=]\s*)(?:Bearer\s+)?([^\s,;]+)",
-        lambda match: f"{match.group(1)}{match.group(2)}[redacted]",
-        text,
-    )
-    return text[:2000]
-
-
 class JobService:
-    def __init__(self, session_factory: sessionmaker[Session] = SessionLocal, lease_seconds: int = 300):
-        self.session_factory = session_factory
+    def __init__(self, session_factory: sessionmaker[Session] | None = None, lease_seconds: int = 300):
+        self.session_factory = session_factory or get_default_session_factory()
         self.lease_seconds = lease_seconds
 
     def enqueue(

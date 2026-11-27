@@ -6,28 +6,29 @@ from pathlib import Path
 from urllib.parse import urlparse
 from uuid import UUID
 
-from sqlalchemy import or_, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from src.adapters.articles.base import ArticleDocument, ArticleExtractionError, ArticleExtractor
 from src.adapters.articles.wechat import WeChatArticleExtractor, local_paragraphs
 from src.db.base import utcnow
 from src.db.models import Content, Job, LibraryItem, Source
-from src.db.session import SessionLocal
+from src.db.session import get_default_session_factory
 from src.jobs.service import JobService
+from src.repositories.access import get_owned_content
 from src.schemas.auth import Principal
 
 
 class ImportService:
     def __init__(
         self,
-        session_factory: sessionmaker[Session] = SessionLocal,
+        session_factory: sessionmaker[Session] | None = None,
         extractor: ArticleExtractor | None = None,
         job_service: JobService | None = None,
     ):
-        self.session_factory = session_factory
+        self.session_factory = session_factory or get_default_session_factory()
         self.extractor = extractor or WeChatArticleExtractor()
-        self.job_service = job_service or JobService(session_factory)
+        self.job_service = job_service or JobService(self.session_factory)
 
     @staticmethod
     def _hash(value: str) -> str:
@@ -206,14 +207,4 @@ class ImportService:
 
     def get_for_principal(self, principal: Principal, content_id: UUID) -> Content | None:
         with self.session_factory() as session:
-            return session.scalar(
-                select(Content)
-                .join(LibraryItem, LibraryItem.content_id == Content.id)
-                .join(Source, Source.id == Content.source_id)
-                .where(
-                    Content.id == content_id,
-                    LibraryItem.user_id == principal.user_id,
-                    or_(Content.visibility == "public", Content.owner_user_id == principal.user_id),
-                    or_(Source.visibility == "public", Source.owner_user_id == principal.user_id),
-                )
-            )
+            return get_owned_content(session, principal.user_id, content_id)

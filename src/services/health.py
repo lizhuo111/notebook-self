@@ -1,7 +1,7 @@
 from threading import Lock
 
 from src.db.base import utcnow
-from src.jobs.service import sanitize_error
+from src.core.sanitize import sanitize_error
 
 RECOVERY_SUCCESS_THRESHOLD = 3
 

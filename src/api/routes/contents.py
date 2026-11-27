@@ -7,8 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from src.api.deps import get_current_principal
 from src.schemas.auth import Principal
 from src.schemas.contents import ContentDetail, ContentFilters, ContentPage, JobView, ReanalysisRequest
-from src.services.analysis import EditedAnalysisError
-from src.services.content_queries import ContentNotFoundError, ContentQueryService
+from src.services.content_queries import ContentQueryService
 
 
 router = APIRouter(tags=["contents"])
@@ -73,10 +72,7 @@ def get_content(
     principal: Principal = Depends(get_current_principal),
     service: ContentQueryService = Depends(get_content_query_service),
 ):
-    try:
-        return service.get_detail(principal, content_id)
-    except ContentNotFoundError as error:
-        raise HTTPException(status_code=404, detail="内容不存在") from error
+    return service.get_detail(principal, content_id)
 
 
 @router.post("/contents/{content_id}/read")
@@ -85,11 +81,8 @@ def mark_read(
     principal: Principal = Depends(get_current_principal),
     service: ContentQueryService = Depends(get_content_query_service),
 ):
-    try:
-        membership = service.mark_read(principal, content_id)
-        return {"id": content_id, "read_at": membership.read_at}
-    except ContentNotFoundError as error:
-        raise HTTPException(status_code=404, detail="内容不存在") from error
+    membership = service.mark_read(principal, content_id)
+    return {"id": content_id, "read_at": membership.read_at}
 
 
 @router.post("/sources/{source_id}/read-all")
@@ -108,9 +101,4 @@ def reanalyze(
     principal: Principal = Depends(get_current_principal),
     service: ContentQueryService = Depends(get_content_query_service),
 ):
-    try:
-        return service.request_reanalysis(principal, content_id, force=payload.force if payload else False)
-    except ContentNotFoundError as error:
-        raise HTTPException(status_code=404, detail="内容不存在") from error
-    except EditedAnalysisError as error:
-        raise HTTPException(status_code=409, detail=str(error)) from error
+    return service.request_reanalysis(principal, content_id, force=payload.force if payload else False)

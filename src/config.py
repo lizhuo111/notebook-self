@@ -85,29 +85,3 @@ class Settings(BaseSettings):
 @lru_cache
 def get_settings() -> Settings:
     return Settings()
-
-
-class Config:
-    _settings = get_settings()
-    OPENAI_API_KEY = _settings.openai_api_key.get_secret_value() if _settings.openai_api_key else None
-    OPENAI_BASE_URL = _settings.openai_base_url
-    LLM_API_KEY = (
-        _settings.effective_llm_api_key.get_secret_value() if _settings.effective_llm_api_key else None
-    )
-    LLM_BASE_URL = _settings.effective_llm_base_url
-    LLM_ANALYSIS_ATTEMPTS = _settings.llm_analysis_attempts
-    ASR_API_KEY = (
-        _settings.effective_asr_api_key.get_secret_value() if _settings.effective_asr_api_key else None
-    )
-    ASR_BASE_URL = _settings.effective_asr_base_url
-    LLM_MODEL = _settings.llm_model
-    ASR_MODEL = _settings.asr_model
-    DATA_DIR = str(_settings.data_dir)
-    AUDIO_DIR = str(_settings.audio_dir)
-
-    @classmethod
-    def init_dirs(cls):
-        settings = get_settings()
-        settings.data_dir.mkdir(parents=True, exist_ok=True)
-        settings.audio_dir.mkdir(parents=True, exist_ok=True)
-        settings.media_dir.mkdir(parents=True, exist_ok=True)

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import asdict, dataclass
+from dataclasses import asdict
 from uuid import UUID
 
 from sqlalchemy import delete, select
@@ -10,17 +10,23 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from src.adapters.llm.client import create_openai_compatible_client
 from src.adapters.llm.openai_compatible import OpenAICompatibleProvider
-from src.config import get_settings
+from src.config import Settings, get_settings
+from src.core.errors import ConflictError
 from src.db.models import (
     Analysis,
     Content,
     Evidence,
-    Source,
-    Transcript,
-    TranscriptSegment,
     Viewpoint,
 )
-from src.db.session import SessionLocal
+from src.db.session import get_default_session_factory
+from src.domain.evidence import (
+    EvidenceRecord,
+    PreparedAnalysis,
+    load_evidence_input,
+    normalize_whitespace,
+    validate_analysis_result,
+    validate_evidence,
+)
 from src.schemas.analysis import (
     AnalysisProvider,
     AnalysisRequest,
@@ -28,59 +34,44 @@ from src.schemas.analysis import (
     AnalysisValidationError,
     EvidenceDocument,
     EvidenceInput,
-    EvidenceItem,
     ViewpointInput,
     chunk_document,
     normalize_topic,
 )
 from src.schemas.auth import Principal
 from src.services.brief_state import invalidate_for_content
-from src.services.media import owned_content
 
 
-class EditedAnalysisError(RuntimeError):
+class EditedAnalysisError(ConflictError):
     pass
-
-
-@dataclass()
-class EvidenceRecord:
-    item: EvidenceItem
-    segment: TranscriptSegment | None = None
-    paragraph_index: int | None = None
-
-
-@dataclass()
-class PreparedAnalysis:
-    content: Content
-    author: str
-    document: EvidenceDocument
-    records: dict[str, EvidenceRecord]
-
-
-def normalize_whitespace(value: str) -> str:
-    return " ".join(value.split())
 
 
 class AnalysisService:
     def __init__(
         self,
-        session_factory: sessionmaker[Session] = SessionLocal,
+        session_factory: sessionmaker[Session] | None = None,
         provider: AnalysisProvider | None = None,
         chunk_size: int | None = None,
         analysis_attempts: int | None = None,
+        *,
+        timezone_name: str | None = None,
+        settings: Settings | None = None,
     ):
-        self.session_factory = session_factory
+        self.session_factory = session_factory or get_default_session_factory()
         self.provider = provider
-        self.chunk_size = chunk_size or get_settings().chunk_size
+        self._settings = settings
+        resolved = settings or get_settings()
+        self.chunk_size = chunk_size or resolved.chunk_size
         self.analysis_attempts = (
-            get_settings().llm_analysis_attempts if analysis_attempts is None else analysis_attempts
+            resolved.llm_analysis_attempts if analysis_attempts is None else analysis_attempts
         )
+        self.timezone_name = timezone_name
         if not 1 <= self.analysis_attempts <= 5:
             raise ValueError("analysis_attempts 必须在 1 到 5 之间")
 
     def _get_provider(self) -> AnalysisProvider:
         if self.provider is None:
-            settings = get_settings()
+            settings = self._settings or get_settings()
             client = create_openai_compatible_client(
                 api_key=settings.effective_llm_api_key,
                 base_url=settings.effective_llm_base_url,
@@ -95,60 +86,9 @@ class AnalysisService:
             self.provider = OpenAICompatibleProvider(client, settings.llm_model)
         return self.provider
 
-    @staticmethod
-    def _transcript_records(
-        session: Session,
-        transcript: Transcript,
-        content_type: str,
-    ) -> dict[str, EvidenceRecord]:
-        segments = session.scalars(
-            select(TranscriptSegment)
-            .where(TranscriptSegment.transcript_id == transcript.id)
-            .order_by(TranscriptSegment.index)
-        ).all()
-        if not segments:
-            if content_type != "article":
-                raise AnalysisValidationError("转写没有真实时间段，不能生成带证据的观点")
-            return {}
-        records: dict[str, EvidenceRecord] = {}
-        for segment in segments:
-            item = EvidenceItem(evidence_id=f"segment:{segment.index}", text=segment.text)
-            records[item.evidence_id] = EvidenceRecord(item=item, segment=segment)
-        return records
-
-    @staticmethod
-    def _article_records(content: Content) -> dict[str, EvidenceRecord]:
-        paragraphs = (content.extra_metadata or {}).get("paragraphs")
-        if not isinstance(paragraphs, list) or not all(isinstance(text, str) for text in paragraphs):
-            raise AnalysisValidationError("内容缺少可定位的原文段落，不能伪造观点证据")
-        records: dict[str, EvidenceRecord] = {}
-        for index, text in enumerate(paragraphs):
-            item = EvidenceItem(evidence_id=f"paragraph:{index}", text=text)
-            records[item.evidence_id] = EvidenceRecord(item=item, paragraph_index=index)
-        return records
-
     def _load_input(self, principal: Principal, content_id: UUID) -> PreparedAnalysis:
         with self.session_factory() as session:
-            content = owned_content(session, principal.user_id, content_id)
-            if content is None:
-                raise PermissionError("内容不存在或当前用户无权访问")
-            source = session.get(Source, content.source_id)
-            transcript = session.scalar(select(Transcript).where(Transcript.content_id == content.id))
-            records = (
-                self._transcript_records(session, transcript, content.content_type)
-                if transcript is not None
-                else {}
-            )
-            if not records:
-                records = self._article_records(content)
-            if not records:
-                raise AnalysisValidationError("内容没有可分析的原文或转写")
-            return PreparedAnalysis(
-                content=content,
-                author=source.name if source else "未知作者",
-                document=EvidenceDocument(items=[record.item for record in records.values()]),
-                records=records,
-            )
+            return load_evidence_input(session, principal.user_id, content_id)
 
     def _has_edited_viewpoint(self, principal: Principal, content_id: UUID) -> bool:
         with self.session_factory() as session:
@@ -184,19 +124,10 @@ class AnalysisService:
         return AnalysisResult(summary="\n\n".join(summaries), viewpoints=viewpoints)
 
     def _validate_evidence(self, evidence: EvidenceInput, records: dict[str, EvidenceRecord]) -> None:
-        if evidence.evidence_id not in records:
-            raise AnalysisValidationError(f"观点引用了不存在的证据 ID：{evidence.evidence_id}")
-        original = records[evidence.evidence_id].item.text
-        normalized_quote = normalize_whitespace(evidence.quote)
-        if not normalized_quote:
-            raise AnalysisValidationError("观点引文不能为空，未保存分析")
-        if normalized_quote not in normalize_whitespace(original):
-            raise AnalysisValidationError(f"观点引文不属于证据 {evidence.evidence_id}，未保存分析")
+        validate_evidence(evidence, records)
 
     def _validate_result(self, result: AnalysisResult, records: dict[str, EvidenceRecord]) -> None:
-        for viewpoint in result.viewpoints:
-            for evidence in viewpoint.evidence:
-                self._validate_evidence(evidence, records)
+        validate_analysis_result(result, records)
 
     @staticmethod
     def _analysis_input_hash(prepared: PreparedAnalysis) -> str:
@@ -308,7 +239,7 @@ class AnalysisService:
                 analysis.schema_version = getattr(provider, "schema_version", "v1")
                 analysis.input_hash = input_hash
             self._persist_viewpoints(session, principal, prepared, analysis, result)
-            invalidate_for_content(session, principal.user_id, content.id)
+            invalidate_for_content(session, principal.user_id, content.id, timezone_name=self.timezone_name)
             session.commit()
             return analysis
 

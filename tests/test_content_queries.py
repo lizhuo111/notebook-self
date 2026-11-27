@@ -180,3 +180,33 @@ def test_read_state_and_reanalysis_are_scoped_and_explicit(
     assert service.mark_all_read(principal, source.id) == 1
     with factory() as session:
         assert session.query(LibraryItem).filter_by(user_id=other.id).one().read_at is None
+
+
+def test_content_list_batches_evidence_queries_without_n_plus_one(engine, query_setup, content_factory):
+    from sqlalchemy import event
+
+    factory, principal, source, service = query_setup
+    for index in range(10):
+        content = content_factory(source=source, title=f"内容 {index}")
+        with factory() as session:
+            session.add(LibraryItem(user_id=principal.user_id, content_id=content.id))
+            first = persist_viewpoint(session, principal, content, topic_label=f"主题 {index} A", position=0)
+            persist_viewpoint(session, principal, content, topic_label=f"主题 {index} B", position=1, analysis=first.analysis)
+            session.commit()
+
+    executed = []
+
+    def count_queries(conn, cursor, statement, parameters, context, executemany):
+        executed.append(statement)
+
+    event.listen(engine, "before_cursor_execute", count_queries)
+    try:
+        page = service.list(principal, ContentFilters(), limit=50)
+    finally:
+        event.remove(engine, "before_cursor_execute", count_queries)
+
+    assert len(page.items) == 10
+    assert all(len(item.viewpoints) == 2 and len(item.viewpoints[0].evidence) == 1 for item in page.items)
+    # 1 contents + 1 analyses + 1 viewpoints + 1 batched evidence = 4 queries (not 24).
+    assert len(executed) <= 5
+

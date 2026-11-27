@@ -4,16 +4,19 @@ from openai import OpenAI
 
 from src.adapters.asr.openai_asr import OpenAIASRProvider
 from src.adapters.llm.openai_compatible import OpenAICompatibleProvider
-from src.config import Config
+from src.config import get_settings
 from src.schemas.analysis import AnalysisRequest, EvidenceDocument, EvidenceItem
+
+
+def _openai_client(settings) -> OpenAI:
+    api_key = settings.openai_api_key.get_secret_value() if settings.openai_api_key else None
+    return OpenAI(api_key=api_key, base_url=settings.openai_base_url)
 
 
 class OpenAIWhisperProvider:
     def __init__(self, client=None):
-        self.provider = OpenAIASRProvider(
-            client or OpenAI(api_key=Config.OPENAI_API_KEY, base_url=Config.OPENAI_BASE_URL),
-            model=Config.ASR_MODEL,
-        )
+        settings = get_settings()
+        self.provider = OpenAIASRProvider(client or _openai_client(settings), model=settings.asr_model)
 
     def transcribe(self, audio_path: str) -> str:
         return self.provider.transcribe(Path(audio_path)).text
@@ -21,10 +24,8 @@ class OpenAIWhisperProvider:
 
 class OpenAIGPTProvider:
     def __init__(self, client=None):
-        self.provider = OpenAICompatibleProvider(
-            client or OpenAI(api_key=Config.OPENAI_API_KEY, base_url=Config.OPENAI_BASE_URL),
-            model=Config.LLM_MODEL,
-        )
+        settings = get_settings()
+        self.provider = OpenAICompatibleProvider(client or _openai_client(settings), model=settings.llm_model)
 
     def summarize(self, text: str) -> str:
         paragraphs = [line.strip() for line in text.splitlines() if line.strip()]
