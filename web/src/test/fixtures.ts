@@ -1,4 +1,4 @@
-import type { Brief, Content, Job, Source, Viewpoint } from "../api/types";
+import type { Brief, Content, Job, SetupComponentStatus, SetupStatus, Source, Viewpoint } from "../api/types";
 
 export const source: Source = {
   source_id: "source-1",
@@ -94,4 +94,67 @@ export const job: Job = {
   last_failed_at: null,
   created_at: "2026-11-26T03:00:00Z",
   updated_at: "2026-11-26T03:00:00Z",
+};
+
+function setupComponent(id: string, label: string): SetupComponentStatus {
+  return {
+    id,
+    label,
+    path: `D:\\新建文件夹\\asr\\${id}`,
+    available: true,
+    size_bytes: 2048,
+    detail: "文件存在且非空；尚未执行程序或加载模型",
+  };
+}
+
+export const setupStatus: SetupStatus = {
+  status: "ready",
+  configuration: {
+    read_only: true,
+    online_update_supported: false,
+    env_file: ".env",
+    restart_required_for_env_changes: true,
+    loopback_only: true,
+    check_scope: "local_files_and_environment",
+  },
+  asr: {
+    default_provider: "local",
+    default_provider_ready: true,
+    local: {
+      ready: true,
+      root: "D:\\新建文件夹\\asr",
+      runtime: setupComponent("funasr_runtime", "llama-funasr-cli"),
+      models: [
+        setupComponent("funasr_model_encoder", "FunASR Encoder"),
+        setupComponent("funasr_model_decoder", "Qwen3 0.6B"),
+        setupComponent("funasr_model_vad", "FSMN VAD"),
+      ],
+      audio_converter: {
+        kind: "windows_powershell",
+        ready: true,
+        script: setupComponent("audio_converter_script", "Extract-Audio.ps1"),
+        powershell: setupComponent("powershell", "Windows PowerShell"),
+        ffmpeg: setupComponent("ffmpeg", "FFmpeg"),
+      },
+    },
+    openai: {
+      configured: true,
+      credential_configured: false,
+      model: "Systran/faster-whisper-large-v3",
+      base_url: "https://mozilla-ai-speaches-demo.hf.space/v1",
+      base_url_valid: true,
+      connection_checked: false,
+      anonymous: true,
+    },
+  },
+  llm: {
+    configured: true,
+    credential_configured: true,
+    model: "kilo-auto/free",
+    base_url: "https://api.kilo.ai/api/gateway",
+    base_url_valid: true,
+    connection_checked: false,
+    anonymous_allowed: false,
+  },
+  recommendations: [],
 };

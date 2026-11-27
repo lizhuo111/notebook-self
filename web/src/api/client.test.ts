@@ -9,13 +9,13 @@ describe("apiClient", () => {
     vi.stubGlobal("fetch", fetcher);
 
     await expect(apiClient.getSources()).resolves.toEqual([]);
-    await apiClient.listContents({ sourceId: "source 1", q: "财政 & 流动性" });
+    await apiClient.listContents({ sourceId: "source 1", q: "财政 & 流动性", contentType: "article" });
 
     expect(fetcher).toHaveBeenNthCalledWith(1, "/api/v1/sources", expect.objectContaining({
       credentials: "same-origin",
     }));
     expect(String(fetcher.mock.calls[1][0])).toBe(
-      "/api/v1/contents?source_id=source+1&q=%E8%B4%A2%E6%94%BF+%26+%E6%B5%81%E5%8A%A8%E6%80%A7",
+      "/api/v1/contents?source_id=source+1&q=%E8%B4%A2%E6%94%BF+%26+%E6%B5%81%E5%8A%A8%E6%80%A7&content_type=article",
     );
   });
 
@@ -32,6 +32,89 @@ describe("apiClient", () => {
     expect(fetcher.mock.calls[1][1]?.body).toBe(JSON.stringify({ url: "https://video.test/watch/1" }));
   });
 
+  it("posts a Zhihu answer URL and decodes the article import response", async () => {
+    const imported = {
+      id: "content-zhihu",
+      title: "知乎回答",
+      canonical_url: "https://www.zhihu.com/question/19550225/answer/16360447",
+      availability: "available",
+      content_type: "article",
+    };
+    const fetcher = vi.fn(async () => new Response(JSON.stringify(imported), { status: 200 }));
+    vi.stubGlobal("fetch", fetcher);
+
+    await expect(apiClient.importZhihu(imported.canonical_url)).resolves.toEqual(imported);
+    expect(fetcher).toHaveBeenCalledWith("/api/v1/imports/zhihu", expect.objectContaining({
+      method: "POST",
+      headers: expect.objectContaining({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ url: imported.canonical_url }),
+    }));
+  });
+
+  it("requests the latest 20 answers by Zhihu blogger name", async () => {
+    const result = {
+      source: {
+        source_id: "source-zhihu",
+        name: "刘看山",
+        canonical_url: "https://www.zhihu.com/people/liu-kan-shan",
+      },
+      items: [],
+      errors: [],
+    };
+    const fetcher = vi.fn(async () => new Response(JSON.stringify(result), { status: 200 }));
+    vi.stubGlobal("fetch", fetcher);
+
+    await expect(apiClient.importZhihuAnswers("刘看山")).resolves.toEqual(result);
+    expect(fetcher).toHaveBeenCalledWith("/api/v1/imports/zhihu/answers", expect.objectContaining({
+      method: "POST",
+      headers: expect.objectContaining({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ name: "刘看山", limit: 20 }),
+    }));
+  });
+
+  it("sends only explicit ASR provider overrides", async () => {
+    const fetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
+      new Response(JSON.stringify(null), { status: 200 }));
+    vi.stubGlobal("fetch", fetcher);
+
+    await apiClient.importVideo("https://video.test/watch/1", "local");
+    await apiClient.importVideo("https://video.test/watch/2", "openai");
+
+    expect(fetcher.mock.calls[0][1]?.body).toBe(JSON.stringify({
+      url: "https://video.test/watch/1", asr_provider: "local",
+    }));
+    expect(fetcher.mock.calls[1][1]?.body).toBe(JSON.stringify({
+      url: "https://video.test/watch/2", asr_provider: "openai",
+    }));
+  });
+
+  it("reads the existing setup endpoint", async () => {
+    const fetcher = vi.fn(async () => new Response(JSON.stringify({ status: "ready" }), { status: 200 }));
+    vi.stubGlobal("fetch", fetcher);
+
+    await expect(apiClient.getSetup()).resolves.toEqual({ status: "ready" });
+    expect(fetcher).toHaveBeenCalledWith("/api/v1/setup", expect.objectContaining({ credentials: "same-origin" }));
+  });
+
+  it("uses the one-time platform login endpoints without accepting cookie input", async () => {
+    const fetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
+      new Response(JSON.stringify({}), { status: 200 }));
+    vi.stubGlobal("fetch", fetcher);
+
+    await apiClient.listPlatformAuth();
+    await apiClient.startPlatformLogin("zhihu");
+    await apiClient.finishPlatformLogin("zhihu");
+    await apiClient.clearPlatformSession("zhihu");
+
+    expect(fetcher.mock.calls.map(([path, init]) => [path, init?.method ?? "GET"])).toEqual([
+      ["/api/v1/auth/platforms", "GET"],
+      ["/api/v1/auth/platforms/zhihu/login", "POST"],
+      ["/api/v1/auth/platforms/zhihu/login/complete", "POST"],
+      ["/api/v1/auth/platforms/zhihu/session", "DELETE"],
+    ]);
+    expect(fetcher.mock.calls.every(([, init]) => !String(init?.body).includes("cookie"))).toBe(true);
+  });
+
   it("surfaces server errors without rendering untrusted content as HTML", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response(
       JSON.stringify({ detail: "<strong>来源不可用</strong>" }),
@@ -41,6 +124,14 @@ describe("apiClient", () => {
     const request = apiClient.getSources();
 
     await expect(request).rejects.toEqual(new ApiError("<strong>来源不可用</strong>", 400));
+  });
+
+  it("uses the existing health endpoint for service status", async () => {
+    const fetcher = vi.fn(async () => new Response(JSON.stringify({ status: "ok", workers: {} }), { status: 200 }));
+    vi.stubGlobal("fetch", fetcher);
+
+    await expect(apiClient.getHealth()).resolves.toEqual({ status: "ok", workers: {} });
+    expect(fetcher).toHaveBeenCalledWith("/api/v1/health", expect.objectContaining({ credentials: "same-origin" }));
   });
 
   it("reports malformed success responses as a readable failure", async () => {

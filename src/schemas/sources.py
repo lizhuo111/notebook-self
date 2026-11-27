@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, Field
@@ -17,6 +18,21 @@ class SubscriptionPatch(BaseModel):
 
 class VideoImportRequest(BaseModel):
     url: str = Field(min_length=1)
+    asr_provider: Literal["local", "openai"] | None = None
+
+
+class ZhihuImportRequest(BaseModel):
+    url: str = Field(min_length=1)
+
+
+class ZhihuAnswersImportRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    limit: int = Field(
+        default=20,
+        ge=1,
+        le=100,
+        description="本次最多处理的回答数量；不影响订阅发现的 365 天时间边界",
+    )
 
 
 class ManualSyncRequest(BaseModel):

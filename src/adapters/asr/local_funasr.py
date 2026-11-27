@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import locale
 import re
 import subprocess
 import wave
@@ -12,6 +13,38 @@ from src.config import get_settings
 
 
 TIMING = re.compile(r"(\d+:\d{2}:\d{2}[,.]\d{3})\s+-->\s+(\d+:\d{2}:\d{2}[,.]\d{3})(?:\s+.*)?")
+
+
+def _cli_path(path: Path) -> str:
+    try:
+        return str(path.resolve().relative_to(Path.cwd().resolve()))
+    except ValueError:
+        return str(path)
+
+
+def _decode_diagnostics(value: str | bytes | None) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value
+    preferred = locale.getpreferredencoding(False)
+    for encoding in dict.fromkeys(("utf-8", preferred)):
+        try:
+            return value.decode(encoding)
+        except UnicodeDecodeError:
+            pass
+    return value.decode(preferred, errors="replace")
+
+
+def _decode_srt(value: str | bytes | None) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value
+    try:
+        return value.decode("utf-8-sig")
+    except UnicodeDecodeError as error:
+        raise ASRError("FunASR 输出不是有效的 UTF-8 SRT") from error
 
 
 def _milliseconds(value: str) -> int:
@@ -121,15 +154,15 @@ class LocalFunASRProvider:
         with TemporaryDirectory(prefix="insights-funasr-") as directory:
             wav_path = self.extractor.extract(audio_path, Path(directory) / "audio.wav")
             command = [
-                str(self.root / "runtime/llama-funasr-cli.exe"),
+                _cli_path(self.root / "runtime/llama-funasr-cli.exe"),
                 "--enc",
-                str(self.root / "gguf/funasr-encoder-f16.gguf"),
+                _cli_path(self.root / "gguf/funasr-encoder-f16.gguf"),
                 "-m",
-                str(self.root / "gguf/qwen3-0.6b-q8_0.gguf"),
+                _cli_path(self.root / "gguf/qwen3-0.6b-q8_0.gguf"),
                 "--vad",
-                str(self.root / "gguf/fsmn-vad.gguf"),
+                _cli_path(self.root / "gguf/fsmn-vad.gguf"),
                 "-a",
-                str(wav_path),
+                _cli_path(wav_path),
                 "--srt",
             ]
             with self._lock:
@@ -137,15 +170,14 @@ class LocalFunASRProvider:
                     completed = self.runner(
                         command,
                         capture_output=True,
-                        text=True,
-                        encoding="utf-8-sig",
                         check=False,
                     )
                 except OSError as error:
                     raise ASRError("无法启动本地 FunASR，请检查运行程序和 GGUF 模型路径") from error
         if completed.returncode != 0:
-            raise ASRError(f"FunASR 转写失败：{(completed.stderr or completed.stdout).strip()[:1000]}")
-        result = parse_srt(completed.stdout)
+            diagnostics = _decode_diagnostics(completed.stderr) or _decode_diagnostics(completed.stdout)
+            raise ASRError(f"FunASR 转写失败：{diagnostics.strip()[:1000]}")
+        result = parse_srt(_decode_srt(completed.stdout))
         return TranscriptResult(
             text=result.text,
             segments=result.segments,

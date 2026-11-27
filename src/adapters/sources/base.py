@@ -20,6 +20,10 @@ class SourceUnavailableError(SourceError):
     status_code = 422
 
 
+class SourceURLInvalidError(SourceError):
+    status_code = 400
+
+
 @dataclass()
 class SourceProfile:
     platform: str
@@ -41,6 +45,7 @@ class DiscoveryItem:
     availability_reason: str | None = None
     duration_ms: int | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
+    paragraphs: list[str] = field(default_factory=list)
 
 
 @dataclass()
@@ -60,3 +65,7 @@ class SourceAdapter(Protocol):
     def video(self, url: str) -> DiscoveryItem: ...
 
     def download(self, content: Content, destination: Path) -> Path: ...
+
+
+class ArticleSourceAdapter(SourceAdapter, Protocol):
+    def article(self, url: str) -> DiscoveryItem: ...

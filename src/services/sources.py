@@ -2,14 +2,14 @@ from __future__ import annotations
 
 import hashlib
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, sessionmaker
 
-from src.adapters.sources.base import DiscoveryItem, SourceAdapter, SourceProfile
-from src.adapters.sources.registry import SourceRegistry, default_registry
+from src.adapters.sources.base import DiscoveryItem, SourceAdapter, SourceError, SourceProfile, SourceUnavailableError
+from src.adapters.sources.registry import SourceRegistry, UnsupportedSourceError, default_registry
 from src.db.base import utcnow
 from src.db.models import Content, Job, LibraryItem, Source, Subscription, User
 from src.db.session import SessionLocal
@@ -28,6 +28,14 @@ class DiscoveryResult:
     processable: list[Content] = field(default_factory=list)
     unavailable: dict[str, str] = field(default_factory=dict)
     download_jobs: list[Job] = field(default_factory=list)
+    analysis_jobs: list[Job] = field(default_factory=list)
+
+
+@dataclass()
+class ZhihuAnswersImportResult:
+    source: Source
+    items: list[Content] = field(default_factory=list)
+    errors: list[dict[str, str]] = field(default_factory=list)
 
 
 class SourceService:
@@ -114,6 +122,7 @@ class SourceService:
             external_id=str(metadata.get("channel_id") or f"manual:{adapter.platform}"),
             name=metadata.get("channel") or "未识别博主",
             canonical_url=metadata.get("channel_url") or item.canonical_url,
+            avatar_url=metadata.get("channel_avatar_url"),
         )
 
     def _upsert_content(self, session: Session, source: Source, item: DiscoveryItem, now: datetime) -> Content:
@@ -129,6 +138,13 @@ class SourceService:
             )
         )
         is_new = content is None
+        article_body = None
+        if item.content_type == "article" and (item.availability == "available" or item.paragraphs):
+            if not item.paragraphs or any(not isinstance(text, str) or not text.strip() for text in item.paragraphs):
+                raise SourceUnavailableError("文章缺少有效的正文段落，未创建分析任务")
+            article_body = "\n\n".join(item.paragraphs)
+            if not is_new and content.body_text is not None and content.body_text != article_body:
+                raise SourceUnavailableError("文章正文已变化；为避免既有观点证据失配，已保留原正文")
         if content is None:
             identity = f"{source.platform}:{item.external_id or item.canonical_url}"
             content = Content(
@@ -155,6 +171,9 @@ class SourceService:
             content.availability_reason = item.availability_reason
         metadata = dict(content.extra_metadata or {})
         metadata.update({key: value for key, value in item.metadata.items() if value is not None})
+        if article_body is not None:
+            content.body_text = article_body
+            metadata["paragraphs"] = list(item.paragraphs)
         if not temporary_failure:
             metadata.pop("detail_error", None)
         content.extra_metadata = metadata
@@ -179,6 +198,8 @@ class SourceService:
         source: Source | None,
         item: DiscoveryItem,
         now: datetime,
+        *,
+        asr_provider: str | None = None,
     ) -> tuple[Content, Job | None]:
         with self.session_factory() as session:
             if source is None:
@@ -191,19 +212,71 @@ class SourceService:
             session.commit()
         job = None
         if content.availability == "available":
+            kind = "analyze" if content.content_type == "article" else "download"
             job = self.job_service.enqueue(
                 principal,
-                "download",
-                f"download:{content.id}",
+                kind,
+                f"{kind}:{content.id}",
                 content_id=content.id,
+                payload={"asr_provider": asr_provider} if kind == "download" and asr_provider is not None else None,
             )
         return content, job
 
-    def import_video(self, principal: Principal, url: str) -> Content:
+    def import_video(
+        self,
+        principal: Principal,
+        url: str,
+        *,
+        asr_provider: str | None = None,
+    ) -> Content:
         adapter = self.registry.for_url(url)
         item = adapter.video(url)
+        content, _ = self._store_item(principal, adapter, None, item, utcnow(), asr_provider=asr_provider)
+        return content
+
+    def import_article(self, principal: Principal, url: str) -> Content:
+        adapter = self.registry.for_url(url)
+        article = getattr(adapter, "article", None)
+        if not callable(article):
+            raise UnsupportedSourceError("该来源不支持单篇文章导入")
+        item = article(url)
         content, _ = self._store_item(principal, adapter, None, item, utcnow())
         return content
+
+    def import_zhihu_answers(self, principal: Principal, name: str, limit: int = 20) -> ZhihuAnswersImportResult:
+        if not 1 <= limit <= 100:
+            raise ValueError("本次知乎回答导入数量必须在 1 到 100 之间")
+        adapter = self.registry.for_platform("zhihu")
+        resolve_profile = getattr(adapter, "resolve_profile", None)
+        if not callable(resolve_profile):
+            raise UnsupportedSourceError("当前知乎适配器不支持按昵称导入")
+        profile = resolve_profile(name)
+        with self.session_factory() as session:
+            source = self._get_or_create_source(session, profile)
+            session.commit()
+        result = ZhihuAnswersImportResult(source=source)
+        now = utcnow()
+        cursor = None
+        seen_cursors = set()
+        while len(result.items) + len(result.errors) < limit:
+            page = adapter.discover(source, datetime.min.replace(tzinfo=UTC), cursor=cursor)
+            for item in page.items:
+                if len(result.items) + len(result.errors) >= limit:
+                    break
+                try:
+                    content, _ = self._store_item(principal, adapter, source, item, now)
+                    if content.availability != "available":
+                        raise SourceUnavailableError(content.availability_reason or "回答当前不可导入")
+                except SourceError as error:
+                    result.errors.append({"url": item.canonical_url, "error": str(error)})
+                else:
+                    result.items.append(content)
+            next_cursor = page.next_cursor
+            if next_cursor is None or next_cursor == cursor or next_cursor in seen_cursors:
+                break
+            seen_cursors.add(next_cursor)
+            cursor = next_cursor
+        return result
 
     def discover_subscription(self, subscription_id: UUID, now: datetime) -> DiscoveryResult:
         with self.session_factory() as session:
@@ -243,7 +316,8 @@ class SourceService:
                     content, job = self._store_item(principal, adapter, source, item, now)
                     if job is not None:
                         result.processable.append(content)
-                        result.download_jobs.append(job)
+                        target_jobs = result.analysis_jobs if content.content_type == "article" else result.download_jobs
+                        target_jobs.append(job)
                         if content.published_at is not None and content.published_at <= now:
                             latest_published_at = max(
                                 (value for value in (latest_published_at, content.published_at) if value is not None),

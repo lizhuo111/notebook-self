@@ -50,7 +50,15 @@ class MediaService:
         lock_root = self.store.root if isinstance(self.store, LocalMediaStore) else settings.media_dir
         self._reference_lock = FileLock(Path(lock_root) / ".references.lock")
 
-    def download_content(self, content_id: UUID, user_id: UUID) -> MediaAsset:
+    def download_content(
+        self,
+        content_id: UUID,
+        user_id: UUID,
+        *,
+        asr_provider: str | None = None,
+    ) -> MediaAsset:
+        if asr_provider not in {None, "local", "openai"}:
+            raise ValueError(f"不支持的 ASR Provider：{asr_provider}")
         with self.session_factory() as session:
             content = owned_content(session, user_id, content_id)
             if content is None:
@@ -81,6 +89,7 @@ class MediaService:
             "transcribe",
             f"transcribe:{content.id}",
             content_id=content.id,
+            payload={"asr_provider": asr_provider} if asr_provider is not None else None,
         )
         return asset
 

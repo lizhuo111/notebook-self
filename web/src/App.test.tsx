@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import App from "./App";
 import { workspacePath } from "./routes";
+import { setupStatus } from "./test/fixtures";
 
 const sources = [
   {
@@ -37,8 +38,17 @@ const sources = [
 beforeEach(() => {
   window.history.replaceState({}, "", "/timeline/all");
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    if (String(input).endsWith("/health")) {
+      return new Response(JSON.stringify({
+        status: "ok",
+        workers: { general: { running: true, last_error: null } },
+      }), { status: 200 });
+    }
     if (String(input).endsWith("/sources")) {
       return new Response(JSON.stringify(sources), { status: 200 });
+    }
+    if (String(input).endsWith("/setup")) {
+      return new Response(JSON.stringify(setupStatus), { status: 200 });
     }
     if (String(input).endsWith("/contents/content-1/read")) {
       return new Response(JSON.stringify({ id: "content-1", read_at: "2026-11-26T03:00:00Z" }), { status: 200 });
@@ -65,6 +75,27 @@ beforeEach(() => {
 });
 
 describe("workspace routes", () => {
+  it("exposes API documentation and real service health in the header", async () => {
+    render(<App />);
+
+    expect(await screen.findByRole("button", { name: "服务正常，点击重新检查" })).toBeInTheDocument();
+    const docs = screen.getByRole("link", { name: "API 文档（在新窗口打开）" });
+    expect(docs).toHaveAttribute("href", "/docs");
+    expect(docs).toHaveAttribute("target", "_blank");
+  });
+
+  it("opens the runtime settings panel from the workspace header", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(screen.getByRole("button", { name: "设置 / 运行环境" }));
+
+    expect(await screen.findByRole("dialog", { name: "运行环境" })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "网络 ASR" })).toHaveTextContent("Systran/faster-whisper-large-v3");
+    await user.click(screen.getByRole("button", { name: "关闭运行环境" }));
+    expect(screen.queryByRole("dialog", { name: "运行环境" })).not.toBeInTheDocument();
+  });
+
   it("builds all, source and content routes without ambiguous identifiers", () => {
     expect(workspacePath()).toBe("/timeline/all");
     expect(workspacePath("source-1")).toBe("/timeline/sources/source-1");

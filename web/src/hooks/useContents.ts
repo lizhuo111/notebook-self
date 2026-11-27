@@ -6,6 +6,7 @@ import type { Content } from "../api/types";
 export function useContents(sourceId?: string) {
   const [items, setItems] = useState<Content[]>([]);
   const [query, setQuery] = useState("");
+  const [contentType, setContentType] = useState("");
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -19,7 +20,11 @@ export function useContents(sourceId?: string) {
     setError(null);
     setItems([]);
     setNextCursor(null);
-    apiClient.listContents({ sourceId, q: query || undefined })
+    apiClient.listContents({
+      sourceId,
+      q: query || undefined,
+      ...(contentType ? { contentType } : {}),
+    })
       .then((page) => {
         if (!active) return;
         setItems(page.items);
@@ -32,14 +37,19 @@ export function useContents(sourceId?: string) {
         if (active) setLoading(false);
       });
     return () => { active = false; };
-  }, [sourceId, query, revision]);
+  }, [sourceId, query, contentType, revision]);
 
   const onLoadMore = useCallback(async () => {
     if (!nextCursor || loadingMore) return;
     setLoadingMore(true);
     setError(null);
     try {
-      const page = await apiClient.listContents({ sourceId, q: query || undefined, cursor: nextCursor });
+      const page = await apiClient.listContents({
+        sourceId,
+        q: query || undefined,
+        ...(contentType ? { contentType } : {}),
+        cursor: nextCursor,
+      });
       setItems((current) => {
         const known = new Set(current.map((item) => item.id));
         return [...current, ...page.items.filter((item) => !known.has(item.id))];
@@ -50,7 +60,18 @@ export function useContents(sourceId?: string) {
     } finally {
       setLoadingMore(false);
     }
-  }, [sourceId, query, nextCursor, loadingMore]);
+  }, [sourceId, query, contentType, nextCursor, loadingMore]);
 
-  return { items, nextCursor, loading, loadingMore, error, onSearch: setQuery, onLoadMore, reload };
+  return {
+    items,
+    nextCursor,
+    loading,
+    loadingMore,
+    error,
+    contentType,
+    onContentType: setContentType,
+    onSearch: setQuery,
+    onLoadMore,
+    reload,
+  };
 }

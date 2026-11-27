@@ -6,10 +6,10 @@ from datetime import UTC, date, datetime, time
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
-from openai import OpenAI
 from sqlalchemy import case, or_, select
 from sqlalchemy.orm import Session, sessionmaker
 
+from src.adapters.llm.client import create_openai_compatible_client
 from src.adapters.llm.openai_compatible import OpenAICompatibleProvider
 from src.config import get_settings
 from src.db.base import utcnow
@@ -43,12 +43,17 @@ class BriefService:
     def _get_provider(self) -> BriefProvider:
         if self.provider is None:
             settings = get_settings()
-            if settings.openai_api_key is None:
-                raise BriefValidationError("尚未配置 OpenAI 兼容 LLM 的 API 密钥")
-            client = OpenAI(
-                api_key=settings.openai_api_key.get_secret_value(),
-                base_url=settings.openai_base_url,
+            client = create_openai_compatible_client(
+                api_key=settings.effective_llm_api_key,
+                base_url=settings.effective_llm_base_url,
+                allow_anonymous=settings.llm_allow_anonymous,
+                timeout=settings.llm_timeout_seconds,
             )
+            if client is None:
+                raise BriefValidationError(
+                    "尚未配置 OpenAI 兼容 LLM 的 API 密钥；非官方兼容服务可显式设置 "
+                    "LLM_ALLOW_ANONYMOUS=true 使用匿名模式"
+                )
             self.provider = OpenAICompatibleProvider(client, settings.llm_model)
         return self.provider
 

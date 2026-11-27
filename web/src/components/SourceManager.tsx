@@ -2,7 +2,9 @@ import { useState, type FormEvent } from "react";
 
 import { apiClient } from "../api/client";
 import type { Source } from "../api/types";
+import { useDialogAccessibility } from "../hooks/useDialogAccessibility";
 import { safeExternalUrl } from "../utils/sourceLinks";
+import { validateBloggerUrl } from "../utils/sourceUrl";
 
 interface SourceManagerProps {
   sources: Source[];
@@ -80,6 +82,8 @@ export function SourceManager({ sources, onClose, onChanged }: SourceManagerProp
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState(false);
+  const [urlError, setUrlError] = useState<string | null>(null);
+  const { dialogRef, onKeyDown } = useDialogAccessibility(onClose);
 
   function report(text: string, isError = false) {
     setMessage(text);
@@ -88,6 +92,13 @@ export function SourceManager({ sources, onClose, onChanged }: SourceManagerProp
 
   async function subscribe(event: FormEvent) {
     event.preventDefault();
+    const validationError = validateBloggerUrl(url);
+    if (validationError) {
+      setUrlError(validationError);
+      report("");
+      return;
+    }
+    setUrlError(null);
     setBusy(true);
     report("");
     try {
@@ -104,16 +115,41 @@ export function SourceManager({ sources, onClose, onChanged }: SourceManagerProp
 
   return (
     <div className="dialog-backdrop">
-      <section className="dialog source-manager" role="dialog" aria-modal="true" aria-label="来源管理" onKeyDown={(event) => {
-        if (event.key === "Escape") onClose();
-      }}>
-        <div className="dialog-heading"><div><p className="eyebrow">订阅与同步</p><h2>来源管理</h2></div><button type="button" className="text-button" onClick={onClose} aria-label="关闭来源管理">关闭</button></div>
-        <form className="subscribe-form" onSubmit={subscribe}>
-          <label>博主主页链接<input type="url" value={url} onChange={(event) => setUrl(event.target.value)} placeholder="YouTube 或 B 站主页" required /></label>
+      <section
+        className="dialog source-manager"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="source-manager-title"
+        ref={dialogRef}
+        tabIndex={-1}
+        onKeyDown={onKeyDown}
+      >
+        <div className="dialog-heading"><div><p className="eyebrow">订阅与同步</p><h2 id="source-manager-title">来源管理</h2></div><button type="button" className="text-button" onClick={onClose} aria-label="关闭来源管理">关闭</button></div>
+        <form className="subscribe-form" onSubmit={subscribe} noValidate>
+          <label>
+            博主主页链接
+            <input
+              type="url"
+              value={url}
+              onChange={(event) => {
+                setUrl(event.target.value);
+                setUrlError(null);
+              }}
+              placeholder="YouTube、B 站或知乎 people/org 主页"
+              required
+              inputMode="url"
+              autoComplete="url"
+              spellCheck={false}
+              data-autofocus
+              aria-invalid={Boolean(urlError)}
+              aria-describedby={`source-url-help${urlError ? " source-url-error" : ""}`}
+            />
+          </label>
           <label>分组<input value={group} onChange={(event) => setGroup(event.target.value)} required /></label>
-          <button type="submit" className="primary-button" disabled={busy}>关注博主</button>
+          <button type="submit" className="primary-button" disabled={busy}>{busy ? "正在添加…" : "关注博主"}</button>
         </form>
-        <p className="form-note">首次添加将回溯最近 365 天的内容；历史内容不会计入今日简报。</p>
+        <p className="form-note" id="source-url-help">支持 YouTube 频道、B 站空间，以及知乎 people/org 主页。首次添加将回溯最近 365 天的内容；历史内容不会计入今日简报。</p>
+        {urlError && <p className="field-error" id="source-url-error" role="alert">{urlError}</p>}
         {message && (error
           ? <div className="error-message" role="alert">{message}</div>
           : <p className="success-message" role="status">{message}</p>)}

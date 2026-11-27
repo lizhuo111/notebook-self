@@ -1,14 +1,10 @@
 """知乎某用户的回答 / 文章导出为 txt。
 
 用法示例:
-    # 0) 只探测数量，确认 Cookie 有效
-    python -m src.crawler.zhihu_export --user https://www.zhihu.com/people/xxxx --cookie-file zhihu_cookie.txt --dry-run
+    python -m src.crawler.zhihu_export --user 异想之旅 --by-name --dry-run
+    python -m src.crawler.zhihu_export --user xxxx --out data/zhihu
 
-    # 1) 正式抓取（回答 + 文章），每篇一个 txt + 合并 txt
-    python -m src.crawler.zhihu_export --user xxxx --cookie-file zhihu_cookie.txt --out data/zhihu
-
-Cookie 获取: 浏览器登录知乎 -> F12 -> Network -> 任意请求 -> Request Headers -> Cookie，
-把整行 Cookie 存成文本文件（至少需要 z_c0），或直接用 --cookie "z_c0=..."。
+需要登录时，先在应用“设置 / 平台登录”完成一次知乎登录；本命令自动复用同一份本机会话。
 """
 
 from __future__ import annotations
@@ -25,6 +21,9 @@ from typing import Dict, Iterable, List, Optional
 from urllib.parse import unquote, urlparse, parse_qs, quote
 
 import requests
+
+from src.adapters.auth.platforms import PlatformSessionStore
+from src.config import get_settings
 
 UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -236,12 +235,17 @@ def fmt_ts(ts) -> str:
 
 
 class ZhihuClient:
-    def __init__(self, cookie: str, delay: float = 1.5, retries: int = 4):
+    def __init__(self, cookie: str = "", delay: float = 1.5, retries: int = 4):
         self.s = requests.Session()
+        if cookie.strip():
+            self.s.headers["Cookie"] = cookie.strip()
+        else:
+            cookie_jar = PlatformSessionStore(get_settings().auth_dir).cookie_jar("zhihu")
+            if cookie_jar is not None:
+                self.s.cookies.update(cookie_jar)
         self.s.headers.update(
             {
                 "User-Agent": UA,
-                "Cookie": cookie.strip(),
                 "Referer": "https://www.zhihu.com/",
                 "Accept": "application/json, text/plain, */*",
                 "Accept-Language": "zh-CN,zh;q=0.9",
@@ -531,18 +535,6 @@ def _write_merged(root: str, name: str, kind: str, parts: List[str], partial: bo
     print(f"  合集文件: {path}（{size_mb:.2f} MB）")
 
 
-def load_cookie(cookie: Optional[str], cookie_file: Optional[str]) -> str:
-    if cookie:
-        return cookie
-    if cookie_file:
-        with open(cookie_file, "r", encoding="utf-8") as fh:
-            return fh.read().strip()
-    env = os.environ.get("ZHIHU_COOKIE")
-    if env:
-        return env
-    raise SystemExit("缺少 Cookie：请用 --cookie 或 --cookie-file（或设置环境变量 ZHIHU_COOKIE）")
-
-
 def main(argv: Optional[List[str]] = None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         try:
@@ -552,8 +544,6 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(description="导出知乎用户的回答/文章为 txt")
     ap.add_argument("--user", required=True, help="用户主页链接或 url_token；配合 --by-name 时填昵称")
     ap.add_argument("--by-name", action="store_true", help="把 --user 当作昵称，自动搜索 url_token")
-    ap.add_argument("--cookie", help="Cookie 字符串，如 'z_c0=xxx; d_c0=yyy'")
-    ap.add_argument("--cookie-file", help="存放 Cookie 的文本文件路径")
     ap.add_argument("--out", default=os.path.join("data", "zhihu"), help="输出根目录")
     ap.add_argument("--kinds", default="answers,articles", help="answers,articles")
     ap.add_argument("--delay", type=float, default=1.5, help="翻页间隔秒数")
@@ -568,7 +558,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     export(
         user=args.user,
-        cookie=load_cookie(args.cookie, args.cookie_file),
+        cookie="",
         out_dir=args.out,
         kinds=kinds,
         delay=args.delay,

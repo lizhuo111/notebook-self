@@ -8,6 +8,8 @@ import { ContentTimeline } from "../components/ContentTimeline";
 import { DailyBrief } from "../components/DailyBrief";
 import { ImportDialog } from "../components/ImportDialog";
 import { JobCenter } from "../components/JobCenter";
+import { ServiceStatus } from "../components/ServiceStatus";
+import { SetupPanel } from "../components/SetupPanel";
 import { SourceManager } from "../components/SourceManager";
 import { SourceSidebar } from "../components/SourceSidebar";
 import { useBrief } from "../hooks/useBrief";
@@ -26,6 +28,7 @@ export function WorkspacePage() {
   const [detailOpen, setDetailOpen] = useState(false);
   const [managerOpen, setManagerOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
+  const [setupOpen, setSetupOpen] = useState(false);
   const [jobsOpen, setJobsOpen] = useState(false);
   const selectedSource = sources.find((source) => source.source_id === sourceId);
   const selectedViewpointId = searchParams.get("viewpoint") ?? undefined;
@@ -44,6 +47,13 @@ export function WorkspacePage() {
       pathname: workspacePath(sourceId, nextContentId),
       search: viewpointId ? `?viewpoint=${encodeURIComponent(viewpointId)}` : "",
     });
+    setJobsOpen(false);
+    setDetailOpen(true);
+  }
+
+  function showJobs() {
+    setImportOpen(false);
+    setJobsOpen(true);
     setDetailOpen(true);
   }
 
@@ -55,9 +65,22 @@ export function WorkspacePage() {
           <div><h1>政经观点</h1><p>个人研究台</p></div>
         </div>
         <div className="header-actions">
+          <ServiceStatus />
+          <a className="text-button" href="/docs" target="_blank" rel="noreferrer noopener">API 文档<span className="sr-only">（在新窗口打开）</span></a>
+          <button type="button" className="text-button" onClick={() => setSetupOpen(true)}>设置 / 运行环境</button>
           <button type="button" className="text-button" onClick={() => setManagerOpen(true)}>添加来源</button>
           <button type="button" className="text-button" onClick={() => setImportOpen(true)}>导入内容</button>
-          <button type="button" className="text-button" onClick={() => setJobsOpen((value) => !value)} aria-expanded={jobsOpen}>同步状态</button>
+          <button
+            type="button"
+            className="text-button"
+            onClick={() => {
+              const opening = !jobsOpen;
+              setJobsOpen(opening);
+              if (opening) setDetailOpen(true);
+            }}
+            aria-expanded={jobsOpen}
+            aria-controls="content-detail"
+          >任务中心</button>
           <button
             type="button" className="text-button navigation-toggle"
             aria-expanded={navigationOpen} aria-controls="source-navigation"
@@ -112,10 +135,15 @@ export function WorkspacePage() {
       </div>
       <footer className="app-footer">AI 归纳仅供研究，不代表事实结论或投资建议。</footer>
       {managerOpen && <SourceManager sources={sources} onClose={() => setManagerOpen(false)} onChanged={reload} />}
-      {importOpen && <ImportDialog onClose={() => setImportOpen(false)} onImported={() => {
-        reload();
-        contentState.reload();
-      }} />}
+      {setupOpen && <SetupPanel onClose={() => setSetupOpen(false)} />}
+      {importOpen && <ImportDialog
+        onClose={() => setImportOpen(false)}
+        onShowJobs={showJobs}
+        onImported={() => {
+          reload();
+          contentState.reload();
+        }}
+      />}
     </div>
   );
 }

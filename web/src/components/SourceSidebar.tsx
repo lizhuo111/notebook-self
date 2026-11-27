@@ -1,4 +1,5 @@
 import type { Source } from "../api/types";
+import { platformName } from "../utils/contentLabels";
 
 interface SourceSidebarProps {
   sources: Source[];
@@ -8,13 +9,6 @@ interface SourceSidebarProps {
   onSelect: (sourceId?: string) => void;
   onRetry: () => void;
 }
-
-const platformNames: Record<string, string> = {
-  youtube: "YouTube",
-  bilibili: "B 站",
-  wechat: "公众号",
-  local: "本地",
-};
 
 export function SourceSidebar({
   sources,
@@ -76,7 +70,7 @@ export function SourceSidebar({
                 {source.unread_count > 0 && <span className="count">{source.unread_count}</span>}
               </button>
               <div className="source-meta">
-                <span>{platformNames[source.platform] ?? source.platform}</span>
+                <span>{platformName(source.platform)}</span>
                 {!source.enabled && <span>已停用</span>}
               </div>
               {source.last_error && <p className="source-error">{source.last_error}</p>}

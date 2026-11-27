@@ -7,6 +7,9 @@ from urllib.parse import urlparse
 
 import yt_dlp
 
+from src.adapters.auth.platforms import PlatformSessionStore
+from src.adapters.media import YtDlpMediaDownloader
+from src.config import get_settings
 from src.adapters.sources.base import (
     DiscoveryItem,
     DiscoveryPage,
@@ -21,33 +24,33 @@ class YtDlpSourceAdapter:
     platform = ""
     hosts: tuple[str, ...] = ()
 
-    def __init__(self, ydl_factory=None):
+    def __init__(self, ydl_factory=None, media_downloader=None, session_store: PlatformSessionStore | None = None):
         self.ydl_factory = ydl_factory or yt_dlp.YoutubeDL
+        self.session_store = session_store or PlatformSessionStore(get_settings().auth_dir)
+        self.media_downloader = media_downloader or YtDlpMediaDownloader(
+            ydl_factory=self.ydl_factory,
+            platform=self.platform,
+            session_store=self.session_store,
+        )
 
-    def _extract(self, url: str, *, flat: bool = False, download: bool = False, destination: Path | None = None):
+    def _extract(self, url: str, *, flat: bool = False):
         options: dict[str, Any] = {
             "quiet": True,
             "no_warnings": True,
-            "skip_download": not download,
-            "ignoreerrors": not download,
+            "skip_download": True,
+            "ignoreerrors": True,
             "noplaylist": not flat,
         }
         if flat:
             options["extract_flat"] = "discard_in_playlist"
-        if download:
-            options["format"] = "bestaudio/best"
-            options["outtmpl"] = str(destination / "%(id)s.%(ext)s")
+        cookie_jar = self.session_store.cookie_jar(self.platform)
+        if cookie_jar is not None:
+            options["cookiejar"] = cookie_jar
         try:
             with self.ydl_factory(options) as ydl:
-                info = ydl.extract_info(url, download=download)
+                info = ydl.extract_info(url, download=False)
                 if info is None:
                     raise SourceUnavailableError("内容不可用、已删除或需要授权；可改用手动导入")
-                if download:
-                    requested = info.get("requested_downloads") or []
-                    path = Path(requested[0]["filepath"]) if requested and requested[0].get("filepath") else Path(ydl.prepare_filename(info))
-                    if not path.is_file() or path.stat().st_size == 0:
-                        raise RuntimeError("下载完成但未找到有效媒体文件")
-                    return path
                 return info
         except yt_dlp.utils.DownloadError:
             raise SourceFetchError("无法读取平台内容；请稍后重试、检查公开访问或改用手动导入") from None
@@ -153,8 +156,7 @@ class YtDlpSourceAdapter:
         return self._to_item(self._extract(url, flat=False))
 
     def download(self, content: Content, destination: Path) -> Path:
-        destination.mkdir(parents=True, exist_ok=True)
-        return self._extract(content.canonical_url, download=True, destination=destination)
+        return self.media_downloader.download(content.canonical_url, destination)
 
 
 class YouTubeSourceAdapter(YtDlpSourceAdapter):

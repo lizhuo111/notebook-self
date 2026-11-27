@@ -3,12 +3,15 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 
+from src.adapters.auth.platforms import PlatformSessionStore
 from src.api.deps import get_current_principal
-from src.api.routes import briefs, contents, imports, jobs, sources, videos, viewpoints
+from src.api.routes import briefs, contents, imports, jobs, platform_auth, setup, sources, videos, viewpoints, zhihu
 from src.bootstrap import ApplicationServices, build_services
 from src.services.briefs import BriefService
 from src.services.content_queries import ContentQueryService
 from src.services.imports import ImportService
+from src.services.platform_auth import PlatformAuthService
+from src.services.setup import SetupService
 from src.services.sources import SourceService
 from src.services.viewpoints import ViewpointService
 
@@ -27,6 +30,10 @@ def create_app(
 ) -> FastAPI:
     app = FastAPI(title="政经观点追踪", version="1.0.0")
     app.state.runtime_health = services.health if services is not None else None
+    app.state.setup_service = SetupService(services.settings if services is not None else None)
+    app.state.platform_auth_service = PlatformAuthService(
+        PlatformSessionStore(services.settings.auth_dir) if services is not None else None
+    )
     if services is not None:
         app.state.source_service = services.source_service
         app.state.import_service = services.import_service
@@ -42,14 +49,22 @@ def create_app(
         app.state.brief_service = brief_service or BriefService()
     app.include_router(sources.router, prefix="/api/v1")
     app.include_router(videos.router, prefix="/api/v1")
+    app.include_router(zhihu.router, prefix="/api/v1")
     app.include_router(imports.router, prefix="/api/v1")
     app.include_router(viewpoints.router, prefix="/api/v1")
     app.include_router(contents.router, prefix="/api/v1")
     app.include_router(briefs.router, prefix="/api/v1")
     app.include_router(jobs.router, prefix="/api/v1")
+    app.include_router(setup.router, prefix="/api/v1")
+    app.include_router(platform_auth.router, prefix="/api/v1")
 
     from fastapi.responses import JSONResponse
+    from src.adapters.auth.platforms import PlatformAuthError
     from src.adapters.sources.base import SourceError
+
+    @app.exception_handler(PlatformAuthError)
+    def platform_auth_error(_, error: PlatformAuthError):
+        return JSONResponse(status_code=400, content={"detail": str(error)})
 
     @app.exception_handler(SourceError)
     def source_error(_, error: SourceError):

@@ -1,4 +1,5 @@
 import type {
+  ASRProvider,
   Brief,
   ContentDetail,
   ContentFilters,
@@ -6,10 +7,15 @@ import type {
   ImportedContent,
   Job,
   JobStatus,
+  PlatformAuthStatus,
+  PlatformName,
+  SetupStatus,
   Source,
   ViewpointComparison,
   ViewpointUpdate,
   WechatImportResult,
+  ZhihuAnswersImportResult,
+  ZhihuImportedContent,
 } from "./types";
 
 const API_ROOT = "/api/v1";
@@ -71,6 +77,15 @@ function contentsPath(filters: ContentFilters): string {
 }
 
 export const apiClient = {
+  getHealth: () => apiRequest<import("./types").HealthResponse>("/health"),
+  getSetup: () => apiRequest<SetupStatus>("/setup"),
+  listPlatformAuth: () => apiRequest<PlatformAuthStatus[]>("/auth/platforms"),
+  startPlatformLogin: (platform: PlatformName) =>
+    post<PlatformAuthStatus>(`/auth/platforms/${platform}/login`, {}),
+  finishPlatformLogin: (platform: PlatformName) =>
+    post<PlatformAuthStatus>(`/auth/platforms/${platform}/login/complete`, {}),
+  clearPlatformSession: (platform: PlatformName) =>
+    apiRequest<PlatformAuthStatus>(`/auth/platforms/${platform}/session`, { method: "DELETE" }),
   getSources: () => apiRequest<Source[]>("/sources"),
   listContents: (filters: ContentFilters = {}) => apiRequest<ContentPage>(contentsPath(filters)),
   getContent: (contentId: string) => apiRequest<ContentDetail>(`/contents/${encodeURIComponent(contentId)}`),
@@ -101,7 +116,14 @@ export const apiClient = {
     }),
   syncSubscription: (subscriptionId: string) =>
     post<Pick<Job, "id" | "kind" | "status">>(`/subscriptions/${encodeURIComponent(subscriptionId)}/sync`, {}),
-  importVideo: (url: string) => post<import("./types").VideoImportedContent>("/imports/video", { url }),
+  importVideo: (url: string, provider?: ASRProvider) =>
+    post<import("./types").VideoImportedContent>("/imports/video", {
+      url,
+      ...(provider ? { asr_provider: provider } : {}),
+    }),
   importWechat: (urls: string[]) => post<WechatImportResult[]>("/imports/wechat", { urls }),
+  importZhihu: (url: string) => post<ZhihuImportedContent>("/imports/zhihu", { url }),
+  importZhihuAnswers: (name: string) =>
+    post<ZhihuAnswersImportResult>("/imports/zhihu/answers", { name, limit: 20 }),
   importLocal: (body: FormData) => apiRequest<ImportedContent>("/imports/local", { method: "POST", body }),
 };

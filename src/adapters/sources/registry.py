@@ -16,7 +16,7 @@ class SourceRegistry:
         for adapter in self.adapters:
             if any(host == candidate or host.endswith(f".{candidate}") for candidate in adapter.hosts):
                 return adapter
-        raise UnsupportedSourceError("不支持的来源链接；请提供 YouTube 或 B 站链接")
+        raise UnsupportedSourceError("不支持的来源链接；请提供 YouTube、B 站或知乎链接")
 
     def for_platform(self, platform: str) -> SourceAdapter:
         for adapter in self.adapters:
@@ -27,5 +27,6 @@ class SourceRegistry:
 
 def default_registry() -> SourceRegistry:
     from src.adapters.sources.ytdlp import BilibiliSourceAdapter, YouTubeSourceAdapter
+    from src.adapters.sources.zhihu import ZhihuSourceAdapter
 
-    return SourceRegistry([YouTubeSourceAdapter(), BilibiliSourceAdapter()])
+    return SourceRegistry([YouTubeSourceAdapter(), BilibiliSourceAdapter(), ZhihuSourceAdapter()])

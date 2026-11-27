@@ -87,15 +87,15 @@ def analysis_setup(engine, principal_factory, content_factory):
 
 def test_invalid_quote_or_evidence_id_never_reaches_database(analysis_setup):
     factory, principal, content, provider, service = analysis_setup
-    provider.results = [result_with(quote="原文中不存在的句子")]
+    provider.results = [result_with(quote="原文中不存在的句子")] * 2
 
     with pytest.raises(AnalysisValidationError, match="引文"):
         service.analyze_content(principal, content.id)
 
-    provider.results = [result_with(evidence_id="segment:99")]
+    provider.results = [result_with(evidence_id="segment:99")] * 2
     with pytest.raises(AnalysisValidationError, match="证据"):
         service.analyze_content(principal, content.id)
-    provider.results = [result_with(evidence_id="paragraph:0")]
+    provider.results = [result_with(evidence_id="paragraph:0")] * 2
     with pytest.raises(AnalysisValidationError, match="证据"):
         service.analyze_content(principal, content.id)
     with factory() as session:
@@ -240,11 +240,60 @@ def test_whitespace_only_quote_is_rejected_without_persistence(analysis_setup):
     factory, principal, content, provider, service = analysis_setup
     result = result_with()
     result.viewpoints[0].evidence[0].quote = " \n\t "
-    provider.results = [result]
+    provider.results = [result, result]
 
     with pytest.raises(AnalysisValidationError, match="引文"):
         service.analyze_content(principal, content.id)
 
+    with factory() as session:
+        assert session.query(Analysis).count() == 0
+        assert session.query(Viewpoint).count() == 0
+        assert session.query(Evidence).count() == 0
+
+
+def test_invalid_chunk_retries_same_request_then_persists_second_valid_result(analysis_setup):
+    factory, principal, content, provider, service = analysis_setup
+    provider.results = [
+        result_with(quote="伪造引文"),
+        result_with(quote=" \n财政政策\t ", statement="第二次返回的有效观点"),
+    ]
+
+    analysis = service.analyze_content(principal, content.id)
+
+    assert len(provider.requests) == 2
+    assert provider.requests[0] is provider.requests[1]
+    with factory() as session:
+        assert session.get(Analysis, analysis.id) is not None
+        viewpoint = session.scalar(select(Viewpoint))
+        assert viewpoint.statement == "第二次返回的有效观点"
+        evidence = session.scalar(select(Evidence))
+        assert evidence.quote == " \n财政政策\t "
+        assert session.query(Analysis).count() == 1
+        assert session.query(Viewpoint).count() == 1
+
+
+def test_persistent_invalid_chunk_exhausts_exact_attempts_without_persistence(analysis_setup):
+    factory, principal, content, provider, service = analysis_setup
+    provider.results = [result_with(quote="持续伪造引文")] * 2
+
+    with pytest.raises(AnalysisValidationError, match="引文"):
+        service.analyze_content(principal, content.id)
+
+    assert len(provider.requests) == 2
+    with factory() as session:
+        assert session.query(Analysis).count() == 0
+        assert session.query(Viewpoint).count() == 0
+        assert session.query(Evidence).count() == 0
+
+
+def test_non_validation_provider_error_is_not_retried(analysis_setup):
+    factory, principal, content, provider, service = analysis_setup
+    provider.results = [RuntimeError("HTTP 500")]
+
+    with pytest.raises(RuntimeError, match="HTTP 500"):
+        service.analyze_content(principal, content.id)
+
+    assert len(provider.requests) == 1
     with factory() as session:
         assert session.query(Analysis).count() == 0
         assert session.query(Viewpoint).count() == 0

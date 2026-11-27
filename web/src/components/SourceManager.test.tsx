@@ -52,4 +52,32 @@ describe("SourceManager", () => {
 
     expect(screen.queryByRole("link", { name: "打开博主主页" })).not.toBeInTheDocument();
   });
+
+  it("accepts a Zhihu org homepage and explains the supported source formats", async () => {
+    const user = userEvent.setup();
+    const subscribe = vi.spyOn(apiClient, "subscribeSource").mockResolvedValue({
+      source_id: "source-zhihu", subscription_id: "subscription-zhihu", discovery_job_id: "job-zhihu",
+    });
+    render(<SourceManager sources={[]} onClose={vi.fn()} onChanged={vi.fn()} />);
+
+    expect(screen.getByText(/支持 YouTube 频道、B 站空间，以及知乎 people\/org 主页/)).toBeInTheDocument();
+    await user.type(screen.getByLabelText("博主主页链接"), "https://www.zhihu.com/org/macro-observer");
+    await user.click(screen.getByRole("button", { name: "关注博主" }));
+
+    expect(subscribe).toHaveBeenCalledWith("https://www.zhihu.com/org/macro-observer", "默认");
+    expect(await screen.findByRole("status")).toHaveTextContent("发现任务已排队");
+  });
+
+  it("rejects a Zhihu answer in the blogger form before subscribing", async () => {
+    const user = userEvent.setup();
+    const subscribe = vi.spyOn(apiClient, "subscribeSource");
+    render(<SourceManager sources={[]} onClose={vi.fn()} onChanged={vi.fn()} />);
+
+    await user.type(screen.getByLabelText("博主主页链接"), "https://www.zhihu.com/question/19550225/answer/16360447");
+    await user.click(screen.getByRole("button", { name: "关注博主" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("知乎来源仅支持 /people/… 或 /org/… 博主主页");
+    expect(screen.getByLabelText("博主主页链接")).toHaveAttribute("aria-invalid", "true");
+    expect(subscribe).not.toHaveBeenCalled();
+  });
 });

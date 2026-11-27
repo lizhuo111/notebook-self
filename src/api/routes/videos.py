@@ -18,7 +18,7 @@ def import_video(
 ):
     service: SourceService = request.app.state.source_service
     try:
-        content = service.import_video(principal, payload.url)
+        content = service.import_video(principal, payload.url, asr_provider=payload.asr_provider)
         return {
             "id": content.id,
             "source_id": content.source_id,

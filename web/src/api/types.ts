@@ -126,6 +126,95 @@ export interface Brief {
   generated_at: string | null;
 }
 
+export interface HealthResponse {
+  status: string;
+  workers: Record<string, {
+    running: boolean;
+    last_error: string | null;
+  }>;
+}
+
+export type ASRProvider = "local" | "openai";
+
+export interface SetupComponentStatus {
+  id: string;
+  label: string;
+  path: string | null;
+  available: boolean;
+  size_bytes: number | null;
+  detail: string;
+}
+
+export interface AudioConverterStatus {
+  kind: string;
+  ready: boolean;
+  script: SetupComponentStatus;
+  powershell: SetupComponentStatus;
+  ffmpeg: SetupComponentStatus;
+}
+
+export interface LocalASRStatus {
+  ready: boolean;
+  root: string;
+  runtime: SetupComponentStatus;
+  models: SetupComponentStatus[];
+  audio_converter: AudioConverterStatus;
+}
+
+export interface RemoteSettingsStatus {
+  configured: boolean;
+  credential_configured: boolean;
+  model: string;
+  base_url: string | null;
+  base_url_valid: boolean;
+  connection_checked: boolean;
+  anonymous?: boolean;
+  anonymous_allowed?: boolean;
+}
+
+export interface ASRSettingsStatus {
+  default_provider: string;
+  default_provider_ready: boolean;
+  local: LocalASRStatus;
+  openai: RemoteSettingsStatus;
+}
+
+export interface SetupConfigurationStatus {
+  read_only: boolean;
+  online_update_supported: boolean;
+  env_file: string;
+  restart_required_for_env_changes: boolean;
+  loopback_only: boolean;
+  check_scope: string;
+}
+
+export interface SetupRecommendation {
+  code: string;
+  message: string;
+  setting: string | null;
+}
+
+export interface SetupStatus {
+  status: "ready" | "action_required";
+  configuration: SetupConfigurationStatus;
+  asr: ASRSettingsStatus;
+  llm: RemoteSettingsStatus;
+  recommendations: SetupRecommendation[];
+}
+
+export type PlatformName = "bilibili" | "youtube" | "zhihu";
+export type PlatformLoginState = "idle" | "opening" | "waiting_for_login" | "saving" | "saved" | "error";
+
+export interface PlatformAuthStatus {
+  platform: PlatformName;
+  label: string;
+  state: PlatformLoginState;
+  session_saved: boolean;
+  cookie_count: number;
+  saved_at: string | null;
+  error: string | null;
+}
+
 export type JobStatus = "queued" | "running" | "failed" | "succeeded";
 
 export interface Job {
@@ -154,6 +243,22 @@ export interface ImportedContent {
 export interface VideoImportedContent extends Omit<ImportedContent, "visibility"> {
   external_id: string;
   availability: string;
+}
+
+export interface ZhihuImportedContent extends Pick<ImportedContent, "id" | "title" | "canonical_url"> {
+  availability: string;
+  content_type: "article" | string;
+}
+
+export interface ZhihuAnswerImportedContent extends ZhihuImportedContent {
+  source_id: string;
+  external_id: string;
+}
+
+export interface ZhihuAnswersImportResult {
+  source: Pick<Source, "source_id" | "name" | "canonical_url">;
+  items: ZhihuAnswerImportedContent[];
+  errors: Array<{ url: string; error: string }>;
 }
 
 export interface WechatImportResult {

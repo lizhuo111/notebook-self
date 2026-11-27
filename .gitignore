@@ -14,7 +14,7 @@
 *.db
 *.sqlite
 *.sqlite3
-media/
+/media/
 downloads/
 
 # Isolated workspaces and execution artifacts

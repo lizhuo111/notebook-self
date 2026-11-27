@@ -1,10 +1,9 @@
 from __future__ import annotations
 
-from openai import OpenAI
-
 from src.adapters.asr.base import ASRError, ASRProvider
 from src.adapters.asr.local_funasr import LocalFunASRProvider
 from src.adapters.asr.openai_asr import OpenAIASRProvider
+from src.adapters.llm.client import create_openai_compatible_client
 from src.config import Settings, get_settings
 
 
@@ -26,10 +25,12 @@ def default_asr_registry(settings: Settings | None = None) -> ASRRegistry:
     providers: dict[str, ASRProvider] = {
         "local": LocalFunASRProvider(settings.funasr_root, lock_path=settings.data_dir / "funasr.lock")
     }
-    if settings.openai_api_key:
-        client = OpenAI(
-            api_key=settings.openai_api_key.get_secret_value(),
-            base_url=settings.openai_base_url,
-        )
+    client = create_openai_compatible_client(
+        api_key=settings.effective_asr_api_key,
+        base_url=settings.effective_asr_base_url,
+        allow_anonymous=settings.asr_allow_anonymous,
+        timeout=settings.asr_timeout_seconds,
+    )
+    if client is not None:
         providers["openai"] = OpenAIASRProvider(client, model=settings.asr_model)
     return ASRRegistry(providers, default_name=settings.asr_provider)

@@ -12,6 +12,8 @@ interface BloggerTimelineProps {
   error: string | null;
   nextCursor: string | null;
   selectedId?: string;
+  contentType?: string;
+  onContentType?: (contentType: string) => void;
   onSelect: (contentId: string, viewpointId?: string) => void;
   onLoadMore: () => void;
 }
