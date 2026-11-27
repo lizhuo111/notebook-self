@@ -61,3 +61,5 @@ class BriefView(BaseModel):
     prediction_count: int
     is_stale: bool
     generated_at: datetime | None
+    timezone: str | None = None
+    source_names: dict[str, str] = Field(default_factory=dict)

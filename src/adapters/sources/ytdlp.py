@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -13,6 +13,7 @@ from src.config import get_settings
 from src.adapters.sources.base import (
     DiscoveryItem,
     DiscoveryPage,
+    SourceError,
     SourceFetchError,
     SourceProfile,
     SourceUnavailableError,
@@ -23,26 +24,43 @@ from src.db.models import Content, Source
 class YtDlpSourceAdapter:
     platform = ""
     hosts: tuple[str, ...] = ()
+    older_stop_streak = 3
 
-    def __init__(self, ydl_factory=None, media_downloader=None, session_store: PlatformSessionStore | None = None):
+    def __init__(
+        self,
+        ydl_factory=None,
+        media_downloader=None,
+        session_store: PlatformSessionStore | None = None,
+        *,
+        older_stop_streak: int | None = None,
+    ):
         self.ydl_factory = ydl_factory or yt_dlp.YoutubeDL
         self.session_store = session_store or PlatformSessionStore(get_settings().auth_dir)
+        if older_stop_streak is not None:
+            if older_stop_streak < 1:
+                raise ValueError("older_stop_streak must be at least 1")
+            self.older_stop_streak = older_stop_streak
         self.media_downloader = media_downloader or YtDlpMediaDownloader(
             ydl_factory=self.ydl_factory,
             platform=self.platform,
             session_store=self.session_store,
         )
 
-    def _extract(self, url: str, *, flat: bool = False):
+    def _extract(self, url: str, *, flat: bool = False, limit: int | None = None):
         options: dict[str, Any] = {
             "quiet": True,
             "no_warnings": True,
             "skip_download": True,
             "ignoreerrors": True,
             "noplaylist": not flat,
+            "socket_timeout": 20,
+            "retries": 0,
+            "extractor_retries": 0,
         }
         if flat:
             options["extract_flat"] = "discard_in_playlist"
+        if limit is not None:
+            options["playlistend"] = limit
         cookie_jar = self.session_store.cookie_jar(self.platform)
         if cookie_jar is not None:
             options["cookiejar"] = cookie_jar
@@ -50,10 +68,10 @@ class YtDlpSourceAdapter:
             with self.ydl_factory(options) as ydl:
                 info = ydl.extract_info(url, download=False)
                 if info is None:
-                    raise SourceUnavailableError("内容不可用、已删除或需要授权；可改用手动导入")
+                    raise SourceUnavailableError("内容不可用、已删除或需要授权；可在“设置 / 平台登录”登录后重试，或改用手动导入")
                 return info
         except yt_dlp.utils.DownloadError:
-            raise SourceFetchError("无法读取平台内容；请稍后重试、检查公开访问或改用手动导入") from None
+            raise SourceFetchError("平台拒绝访问或请求超时；可在“设置 / 平台登录”登录后重试，或改用手动导入") from None
 
     @staticmethod
     def _timestamp(info: dict) -> datetime | None:
@@ -114,7 +132,7 @@ class YtDlpSourceAdapter:
         )
 
     def profile(self, url: str) -> SourceProfile:
-        info = self._extract(url, flat=True)
+        info = self._extract(url, flat=True, limit=1)
         external_id = str(info.get("channel_id") or info.get("uploader_id") or info.get("id") or urlparse(url).path.rstrip("/").split("/")[-1])
         return SourceProfile(
             platform=self.platform,
@@ -124,12 +142,34 @@ class YtDlpSourceAdapter:
             avatar_url=info.get("thumbnail"),
         )
 
+    @classmethod
+    def _entry_is_definitely_older(cls, entry: dict, since_utc: datetime) -> bool:
+        timestamp = cls._timestamp(entry)
+        if timestamp is not None:
+            return timestamp < since_utc
+        upload_date = entry.get("upload_date")
+        if isinstance(upload_date, str) and len(upload_date) == 8 and upload_date.isdigit():
+            try:
+                day = datetime.strptime(upload_date, "%Y%m%d").replace(tzinfo=UTC)
+            except ValueError:
+                return False
+            # Leave a 2-day buffer for timezone offsets before skipping detail fetches.
+            return day + timedelta(days=2) < since_utc
+        return False
+
     def discover(self, source: Source, since: datetime, cursor: str | None = None) -> DiscoveryPage:
+        since_utc = since.replace(tzinfo=UTC) if since.tzinfo is None else since.astimezone(UTC)
         info = self._extract(source.canonical_url, flat=True)
         entries = info.get("entries") or []
         items = []
+        older_streak = 0
         for entry in entries:
             if not entry:
+                continue
+            if self._entry_is_definitely_older(entry, since_utc):
+                older_streak += 1
+                if older_streak >= self.older_stop_streak:
+                    break
                 continue
             entry_url = entry.get("webpage_url") or entry.get("original_url") or entry.get("url") or ""
             needs_detail = (
@@ -141,14 +181,26 @@ class YtDlpSourceAdapter:
             try:
                 detailed = self._extract(entry_url, flat=False) if needs_detail else entry
                 item = self._to_item(detailed)
-            except Exception as error:
+            except SourceError as error:
                 item = self._to_item(entry)
                 item.availability = "unavailable"
                 item.availability_reason = f"无法读取条目详情：{error.__class__.__name__}"
                 item.metadata = {**item.metadata, "detail_error": True}
+            if item.published_at is not None:
+                published_utc = (
+                    item.published_at.replace(tzinfo=UTC)
+                    if item.published_at.tzinfo is None
+                    else item.published_at.astimezone(UTC)
+                )
+                if published_utc < since_utc:
+                    older_streak += 1
+                    if older_streak >= self.older_stop_streak:
+                        break
+                    continue
+                older_streak = 0
             if item.published_at is None and item.availability == "available":
                 item.availability = "unknown_date"
-                item.availability_reason = "缺少精确发布时间，不能安全应用 365 天边界"
+                item.availability_reason = "缺少精确发布时间，无法判断是否在所选回溯范围内"
             items.append(item)
         return DiscoveryPage(items=items, next_cursor=None)
 

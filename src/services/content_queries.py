@@ -11,7 +11,7 @@ from sqlalchemy import and_, or_, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from src.db.base import utcnow
-from src.db.models import Analysis, Content, Job, LibraryItem, Source, Transcript, TranscriptSegment, Viewpoint
+from src.db.models import Analysis, Content, Job, LibraryItem, Source, Subscription, Transcript, TranscriptSegment, Viewpoint
 from src.db.session import SessionLocal
 from src.jobs.service import JobService
 from src.schemas.auth import Principal
@@ -22,6 +22,7 @@ from src.schemas.contents import (
     ContentListItem,
     ContentPage,
     JobStatus,
+    JobView,
     TranscriptSegmentView,
     TranscriptView,
 )
@@ -310,9 +311,51 @@ class ContentQueryService:
             payload={"force": force},
         )
 
+    def _hydrate_jobs(self, session: Session, jobs: list[Job]) -> list[JobView]:
+        if not jobs:
+            return []
+        content_ids = {job.content_id for job in jobs if job.content_id is not None}
+        subscription_ids = {job.subscription_id for job in jobs if job.subscription_id is not None}
+        content_meta: dict[UUID, tuple[str, str]] = {}
+        if content_ids:
+            rows = session.execute(
+                select(Content.id, Content.title, Source.name)
+                .join(Source, Source.id == Content.source_id)
+                .where(Content.id.in_(content_ids))
+            ).all()
+            content_meta = {content_id: (title, source_name) for content_id, title, source_name in rows}
+        subscription_sources: dict[UUID, str] = {}
+        if subscription_ids:
+            rows = session.execute(
+                select(Subscription.id, Subscription.alias, Source.name)
+                .join(Source, Source.id == Subscription.source_id)
+                .where(Subscription.id.in_(subscription_ids))
+            ).all()
+            subscription_sources = {
+                sub_id: alias or source_name for sub_id, alias, source_name in rows
+            }
+        views: list[JobView] = []
+        for job in jobs:
+            base = JobView.model_validate(job)
+            content_title = None
+            source_name = None
+            if job.content_id is not None and job.content_id in content_meta:
+                content_title, source_name = content_meta[job.content_id]
+            elif job.subscription_id is not None and job.subscription_id in subscription_sources:
+                source_name = subscription_sources[job.subscription_id]
+            views.append(base.model_copy(update={"content_title": content_title, "source_name": source_name}))
+        return views
+
     def get_job(self, principal: Principal, job_id: UUID) -> Job | None:
         with self.session_factory() as session:
             return session.scalar(select(Job).where(Job.id == job_id, Job.user_id == principal.user_id))
+
+    def get_job_view(self, principal: Principal, job_id: UUID) -> JobView | None:
+        with self.session_factory() as session:
+            job = session.scalar(select(Job).where(Job.id == job_id, Job.user_id == principal.user_id))
+            if job is None:
+                return None
+            return self._hydrate_jobs(session, [job])[0]
 
     def list_jobs(self, principal: Principal, status: JobStatus | None = None, limit: int = 50) -> list[Job]:
         if not 1 <= limit <= 100:
@@ -322,6 +365,16 @@ class ContentQueryService:
             statement = statement.where(Job.status == status)
         with self.session_factory() as session:
             return session.scalars(statement.order_by(Job.created_at.desc(), Job.id.desc()).limit(limit)).all()
+
+    def list_job_views(self, principal: Principal, status: JobStatus | None = None, limit: int = 50) -> list[JobView]:
+        if not 1 <= limit <= 100:
+            raise ValueError("任务数量必须在 1 到 100 之间")
+        statement = select(Job).where(Job.user_id == principal.user_id)
+        if status is not None:
+            statement = statement.where(Job.status == status)
+        with self.session_factory() as session:
+            jobs = session.scalars(statement.order_by(Job.created_at.desc(), Job.id.desc()).limit(limit)).all()
+            return self._hydrate_jobs(session, jobs)
 
     def retry_job(self, principal: Principal, job_id: UUID) -> Job:
         return self.job_service.retry(principal, job_id)

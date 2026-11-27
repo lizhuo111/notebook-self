@@ -124,4 +124,27 @@ describe("ContentDetail", () => {
     expect(screen.getByLabelText("证据位置 1")).toBeInTheDocument();
     expect(screen.getByRole("option", { name: "第 2 段" })).toBeInTheDocument();
   });
+
+  it("skips markRead when the opened content is already read", async () => {
+    const onRead = vi.fn();
+    vi.mocked(apiClient.getContent).mockResolvedValue({ ...detail, unread: false, read_at: "2026-11-26T02:30:00Z" });
+    render(<ContentDetail contentId={detail.id} onRead={onRead} />);
+
+    expect(await screen.findByRole("heading", { name: detail.title })).toBeInTheDocument();
+    expect(apiClient.markRead).not.toHaveBeenCalled();
+    expect(onRead).not.toHaveBeenCalled();
+  });
+
+  it("clears the previous content when switching to another content that fails to load", async () => {
+    vi.mocked(apiClient.getContent)
+      .mockResolvedValueOnce(detail)
+      .mockRejectedValueOnce(new Error("目标内容不存在"));
+    const { rerender } = render(<ContentDetail contentId={detail.id} />);
+    expect(await screen.findByRole("heading", { name: detail.title })).toBeInTheDocument();
+
+    rerender(<ContentDetail contentId="content-missing" />);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("目标内容不存在");
+    expect(screen.queryByRole("heading", { name: detail.title })).not.toBeInTheDocument();
+  });
 });

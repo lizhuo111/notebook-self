@@ -88,9 +88,10 @@ describe("workspace routes", () => {
     const user = userEvent.setup();
     render(<App />);
 
-    await user.click(screen.getByRole("button", { name: "设置 / 运行环境" }));
+    await user.click(await screen.findByRole("button", { name: "设置 / 运行环境" }));
 
     expect(await screen.findByRole("dialog", { name: "运行环境" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /运行环境与诊断/ }));
     expect(screen.getByRole("region", { name: "网络 ASR" })).toHaveTextContent("Systran/faster-whisper-large-v3");
     await user.click(screen.getByRole("button", { name: "关闭运行环境" }));
     expect(screen.queryByRole("dialog", { name: "运行环境" })).not.toBeInTheDocument();

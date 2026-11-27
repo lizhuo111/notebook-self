@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
@@ -60,7 +60,7 @@ class Scheduler:
                     "brief",
                     f"brief:{user.id}:{local_now.date().isoformat()}",
                     payload={"brief_date": local_now.date().isoformat()},
-                    run_after=now,
+                    run_after=now + timedelta(minutes=2),
                 )
             )
         return jobs

@@ -2,6 +2,87 @@
 
 一个本地优先的视频/文章资料库：通过 `yt-dlp` 获取公开内容，使用本地 FunASR 或 OpenAI 兼容接口转写，再由兼容 LLM 提取带原文证据的观点和每日简报。后端是 FastAPI + SQLite/SQLAlchemy + Alembic，前端是 React + Vite。
 
+## Android APK 与移动端
+
+项目使用 **Capacitor 8 + React + FastAPI** 的标准前后端分离结构。APK 复用现有研究台；视频采集、FunASR、LLM、数据库和平台会话仍在电脑或服务器后端运行，安卓端负责导入、阅读、筛选、观点与任务管理。**当前版本不是安卓离线 ASR 包，手机没有后端连接时不能完成采集或分析。** 最低支持 Android 7.0（API 24），目标 API 为 36。
+
+### 一键安装构建工具并生成 APK
+
+Windows 构建机无需全局安装 Android Studio。以下命令把 OpenJDK 21 和 Google 官方 Android SDK 放在 Git 忽略的 `tools/` 目录。当前 WebView 工程通过 `android.overridePathCheck=true` 支持中文项目路径；若以后引入 NDK/C++ 原生模块，应改用纯 ASCII 路径：
+
+```powershell
+.\scripts\Install-AndroidTools.ps1
+npm --prefix web run android:build
+```
+
+`android:build` 会先执行前端类型检查与生产构建，再同步 Capacitor 资源并运行 Gradle `assembleDebug`。安装包输出到：
+
+```text
+web/android/app/build/outputs/apk/debug/app-debug.apk
+```
+
+构建后可验证调试签名、包名、SDK 级别、必备资源和 SHA-256：
+
+```powershell
+.\scripts\Verify-AndroidApk.ps1
+```
+
+运行 Android 单元测试和 Lint；中文路径下会临时映射 ASCII 盘符并在结束后自动解除：
+
+```powershell
+npm --prefix web run android:test
+```
+
+把 APK 复制到安卓设备，允许文件管理器安装未知来源应用后安装。也可在设备开启开发者选项和 USB 调试后执行：
+
+```powershell
+.\tools\android-sdk\platform-tools\adb.exe install -r .\web\android\app\build\outputs\apk\debug\app-debug.apk
+```
+
+日常修改后重新执行 `npm --prefix web run android:build`；需要 Android Studio 时执行 `npm --prefix web run android:open`。`android:sync` 仅构建前端并同步原生资源。调试 APK 使用 Android 标准调试签名，不等同于应用商店发布签名。
+
+### 配置手机与后端的安全连接
+
+在运行后端的 Windows 电脑上执行：
+
+```powershell
+.\scripts\Enable-MobileAccess.ps1
+.\start.ps1
+```
+
+配置脚本生成随机 `MOBILE_ACCESS_TOKEN`，保留其他 API 密钥，并将 `HOST` 设为 `0.0.0.0`；`-LoopbackOnly` 可只启用令牌而不开放局域网监听。重复执行会保留现有令牌，只有显式传入 `-RotateToken` 才轮换。轮换后旧手机需要重新配置。脚本显示一次手机所需令牌和候选电脑地址，重启后端后生效。
+
+首次打开 APK 时：
+
+1. 确认电脑和手机处于同一可信网络，Windows 防火墙只允许专用网络中的 Python 入站，不要关闭防火墙。
+2. 输入 `http://电脑局域网IP:8765`，不要输入手机自身的 `127.0.0.1`。
+3. 输入脚本显示的访问令牌，点击“保存并测试连接”。令牌仅通过 `X-Notebook-Token` 请求头发送，不放入 URL。
+4. 连接成功后进入研究台，以后启动自动复用该连接；可在“设置 / 后端连接”修改。
+
+本机回环请求不需要令牌；非回环 API 请求必须提供正确令牌。CORS 仅允许 Capacitor 的 `https://localhost`、`capacitor://localhost` 和 `http://localhost` 来源。调试 APK 为可信局域网允许 HTTP/mixed content；Release 默认禁止明文混合内容，公网部署必须使用 HTTPS，不能仅靠 HTTP 令牌保护流量。
+
+### Android 工程结构
+
+- `web/capacitor.config.ts`：应用 ID、名称、Web 资源与 mixed-content 开关。
+- `web/android/`：标准 Gradle/Android 工程，`minSdkVersion=24`、`target/compileSdk=36`。
+- `web/scripts/build-android.mjs`：自动发现项目内 JDK/SDK，执行同步与 APK 构建。
+- `web/src/api/runtime.ts`：后端地址校验、持久化和令牌请求头。
+- `web/src/components/BackendConnectionGate.tsx`：首次启动连接向导。
+
+## 临时公网访问
+
+```powershell
+.\scripts\Start-PublicServer.ps1
+```
+
+脚本使用 Cloudflare 临时隧道，不开放路由器端口，并输出公网 URL 和独立访问令牌。所有 API 请求（包括经隧道回到本机的请求）都必须携带 `X-Notebook-Token`；浏览器首次打开时输入一次令牌即可，令牌不会放进 URL。令牌仅保存在 Git 忽略的 `data/public-access/access.json`，不会修改 `.env` 或其他 API 密钥。
+
+临时 URL 只在当前设备、后端和隧道运行时有效，重启隧道后通常会变化。请通过可信渠道分享令牌，不要将公网链接或令牌提交到仓库。关闭服务：
+
+```powershell
+.\scripts\Stop-PublicServer.ps1
+```
+
 ## Windows 一键安装与启动
 
 推荐 Windows 10/11 x64、PowerShell 5.1+、Python 3.11–3.12、Node.js 20.19+（建议当前 LTS）。本地 ASR 模型约 1.2 GiB，还需为 Python/Node 依赖、FFmpeg 和媒体预留磁盘空间。

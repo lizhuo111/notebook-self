@@ -113,13 +113,33 @@ class BriefService:
         ).hexdigest()
         return rows, inputs, fingerprint
 
-    @staticmethod
-    def _view(brief: DailyBrief | None, brief_date: date, *, stale: bool = False) -> BriefView:
+    def _view(
+        self,
+        brief: DailyBrief | None,
+        brief_date: date,
+        *,
+        rows: list | None = None,
+        inputs: list[BriefViewpointInput] | None = None,
+        stale: bool = False,
+    ) -> BriefView:
+        source_names = {str(content.id): source.name for content, source in (rows or [])}
         if brief is None:
+            content_ids = [content.id for content, _ in (rows or [])]
+            viewpoints = inputs or []
             return BriefView(
-                id=None, brief_date=brief_date, status="missing", summary="", highlights=[],
-                content_ids=[], content_count=0, interpretation_count=0, prediction_count=0,
-                is_stale=False, generated_at=None,
+                id=None,
+                brief_date=brief_date,
+                status="missing",
+                summary="",
+                highlights=[],
+                content_ids=content_ids,
+                content_count=len(content_ids),
+                interpretation_count=sum(item.type == "interpretation" for item in viewpoints),
+                prediction_count=sum(item.type == "prediction" for item in viewpoints),
+                is_stale=False,
+                generated_at=None,
+                timezone=self.timezone.key,
+                source_names=source_names,
             )
         return BriefView(
             id=brief.id,
@@ -133,17 +153,25 @@ class BriefService:
             prediction_count=brief.prediction_count,
             is_stale=stale or brief.is_stale,
             generated_at=brief.generated_at,
+            timezone=self.timezone.key,
+            source_names=source_names,
         )
 
     def get(self, principal: Principal, brief_date: date) -> BriefView:
-        _, _, fingerprint = self._load(principal, brief_date)
+        rows, inputs, fingerprint = self._load(principal, brief_date)
         with self.session_factory() as session:
             brief = session.scalar(
                 select(DailyBrief).where(
                     DailyBrief.user_id == principal.user_id, DailyBrief.brief_date == brief_date
                 )
             )
-            return self._view(brief, brief_date, stale=brief is not None and brief.input_fingerprint != fingerprint)
+            return self._view(
+                brief,
+                brief_date,
+                rows=rows,
+                inputs=inputs,
+                stale=brief is not None and brief.input_fingerprint != fingerprint,
+            )
 
     def generate(self, principal: Principal, brief_date: date) -> BriefView:
         rows, inputs, fingerprint = self._load(principal, brief_date)
@@ -156,7 +184,11 @@ class BriefService:
                 if source is None:
                     raise BriefValidationError("简报重点缺少有效的当前用户、当日观点引用，未保存简报")
                 highlights.append(
-                    BriefHighlight(text=highlight.text, viewpoint_id=source.viewpoint_id, content_id=source.content_id)
+                    BriefHighlight(
+                        text=highlight.text,
+                        viewpoint_id=source.viewpoint_id,
+                        content_id=source.content_id,
+                    )
                 )
             summary = result.summary
         else:

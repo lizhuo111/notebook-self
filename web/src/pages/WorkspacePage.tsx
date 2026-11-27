@@ -1,17 +1,21 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 
+import { appEvents } from "../api/events";
 import { useSources } from "../api/hooks";
+import { apiUrl } from "../api/runtime";
 import { BloggerTimeline } from "../components/BloggerTimeline";
 import { ContentDetail } from "../components/ContentDetail";
 import { ContentTimeline } from "../components/ContentTimeline";
 import { DailyBrief } from "../components/DailyBrief";
 import { ImportDialog } from "../components/ImportDialog";
+import { Icon } from "../components/Icon";
 import { JobCenter } from "../components/JobCenter";
 import { ServiceStatus } from "../components/ServiceStatus";
 import { SetupPanel } from "../components/SetupPanel";
 import { SourceManager } from "../components/SourceManager";
 import { SourceSidebar } from "../components/SourceSidebar";
+import { TopicExplorer } from "../components/TopicExplorer";
 import { useBrief } from "../hooks/useBrief";
 import { useContents } from "../hooks/useContents";
 import { workspacePath } from "../routes";
@@ -20,9 +24,20 @@ export function WorkspacePage() {
   const { sourceId, contentId } = useParams();
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
-  const { sources, loading: sourcesLoading, error: sourcesError, reload } = useSources();
-  const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Shanghai" });
+  const { sources, loading: sourcesLoading, error: sourcesError, reload, decrementUnread } = useSources();
+  const [briefTimezone, setBriefTimezone] = useState("Asia/Shanghai");
+  const today = new Date().toLocaleDateString("en-CA", { timeZone: briefTimezone });
   const briefState = useBrief(today);
+  useEffect(() => {
+    const serverTimezone = briefState.brief?.timezone;
+    if (!serverTimezone || serverTimezone === briefTimezone) return;
+    try {
+      new Date().toLocaleDateString("en-CA", { timeZone: serverTimezone });
+      setBriefTimezone(serverTimezone);
+    } catch {
+      // Ignore unrecognized timezone strings and keep the fallback.
+    }
+  }, [briefState.brief?.timezone, briefTimezone]);
   const contentState = useContents(sourceId);
   const [navigationOpen, setNavigationOpen] = useState(false);
   const [detailOpen, setDetailOpen] = useState(false);
@@ -30,12 +45,19 @@ export function WorkspacePage() {
   const [importOpen, setImportOpen] = useState(false);
   const [setupOpen, setSetupOpen] = useState(false);
   const [jobsOpen, setJobsOpen] = useState(false);
+  const [timelineMode, setTimelineMode] = useState<"contents" | "topics">("contents");
   const selectedSource = sources.find((source) => source.source_id === sourceId);
   const selectedViewpointId = searchParams.get("viewpoint") ?? undefined;
-  const onRead = useCallback(() => {
+  const onRead = useCallback((readContentId: string, readSourceId: string, readAt: string | null) => {
+    contentState.markItemRead(readContentId, readAt);
+    decrementUnread(readSourceId);
+  }, [contentState.markItemRead, decrementUnread]);
+
+  useEffect(() => appEvents.on("jobs-settled", () => {
     reload();
     contentState.reload();
-  }, [reload, contentState.reload]);
+    briefState.sync();
+  }), [reload, contentState.reload, briefState.sync]);
 
   function selectSource(nextSourceId?: string) {
     navigate(workspacePath(nextSourceId));
@@ -61,36 +83,40 @@ export function WorkspacePage() {
     <div className="app-shell">
       <header className="app-header">
         <div className="brand">
-          <span className="brand-mark">研</span>
-          <div><h1>政经观点</h1><p>个人研究台</p></div>
+          <span className="brand-mark"><Icon name="library" size={22} /></span>
+          <div className="brand-copy"><h1>政经观点</h1><p>让每一条观点，都有据可循</p></div>
         </div>
         <div className="header-actions">
           <ServiceStatus />
-          <a className="text-button" href="/docs" target="_blank" rel="noreferrer noopener">API 文档<span className="sr-only">（在新窗口打开）</span></a>
-          <button type="button" className="text-button" onClick={() => setSetupOpen(true)}>设置 / 运行环境</button>
-          <button type="button" className="text-button" onClick={() => setManagerOpen(true)}>添加来源</button>
-          <button type="button" className="text-button" onClick={() => setImportOpen(true)}>导入内容</button>
-          <button
-            type="button"
-            className="text-button"
-            onClick={() => {
-              const opening = !jobsOpen;
-              setJobsOpen(opening);
-              if (opening) setDetailOpen(true);
-            }}
-            aria-expanded={jobsOpen}
-            aria-controls="content-detail"
-          >任务中心</button>
-          <button
-            type="button" className="text-button navigation-toggle"
-            aria-expanded={navigationOpen} aria-controls="source-navigation"
-            onClick={() => setNavigationOpen((value) => !value)}
-          >我的关注</button>
-          <button
-            type="button" className="text-button detail-toggle"
-            aria-expanded={detailOpen} aria-controls="content-detail"
-            onClick={() => setDetailOpen((value) => !value)}
-          >观点详情</button>
+          <div className="header-navigation">
+            <a className="text-button header-link" href={apiUrl("/docs")} target="_blank" rel="noreferrer noopener">API 文档<span className="sr-only">（在新窗口打开）</span></a>
+            <button type="button" className="text-button" aria-label="设置 / 运行环境" onClick={() => setSetupOpen(true)}><Icon name="settings" /><span className="label-wide">设置</span><span className="label-compact">设置</span></button>
+            <button
+              type="button"
+              className="text-button"
+              onClick={() => {
+                const opening = !jobsOpen;
+                setJobsOpen(opening);
+                if (opening) setDetailOpen(true);
+              }}
+              aria-expanded={jobsOpen}
+              aria-controls="content-detail"
+            ><Icon name="tasks" /><span>任务中心</span></button>
+            <button
+              type="button" className="text-button navigation-toggle"
+              aria-expanded={navigationOpen} aria-controls="source-navigation"
+              onClick={() => setNavigationOpen((value) => !value)}
+            ><Icon name="users" /><span>我的关注</span></button>
+            <button
+              type="button" className="text-button detail-toggle"
+              aria-expanded={detailOpen} aria-controls="content-detail"
+              onClick={() => setDetailOpen((value) => !value)}
+            ><Icon name="book" /><span>观点详情</span></button>
+          </div>
+          <div className="header-primary-actions">
+            <button type="button" className="secondary-button add-source-button" onClick={() => setManagerOpen(true)}><Icon name="folder" /><span>添加来源</span></button>
+            <button type="button" className="primary-button import-button" onClick={() => setImportOpen(true)}><Icon name="import" /><span>导入内容</span></button>
+          </div>
         </div>
       </header>
       <div className="workspace-grid">
@@ -116,20 +142,48 @@ export function WorkspacePage() {
                 {...briefState} onRefresh={briefState.refresh} onSelect={selectContent}
                 sourceNames={Object.fromEntries(contentState.items.map((item) => [item.id, item.source_name]))}
               />
-              <ContentTimeline {...contentState} selectedId={contentId} onSelect={selectContent} />
+              <div className="content-filter workspace-mode-switch" role="group" aria-label="研究视角切换">
+                <span className="filter-label">视角</span>
+                <div className="filter-options">
+                  <button
+                    type="button"
+                    className="filter-button"
+                    aria-pressed={timelineMode === "contents"}
+                    onClick={() => setTimelineMode("contents")}
+                  >内容时间线</button>
+                  <button
+                    type="button"
+                    className="filter-button"
+                    aria-pressed={timelineMode === "topics"}
+                    onClick={() => setTimelineMode("topics")}
+                  >观点主题</button>
+                </div>
+              </div>
+              {timelineMode === "topics" ? (
+                <TopicExplorer selectedViewpointId={selectedViewpointId} onSelect={selectContent} />
+              ) : (
+                <ContentTimeline {...contentState} selectedId={contentId} onSelect={selectContent} />
+              )}
             </section>
           )}
         </main>
         <aside id="content-detail" className={`detail-pane ${detailOpen ? "pane-open" : ""}`} aria-label="观点详情">
-          {jobsOpen ? <JobCenter /> : contentId ? (
+          {jobsOpen ? <JobCenter onSelectContent={selectContent} /> : contentId ? (
             <ContentDetail
               contentId={contentId}
               selectedViewpointId={selectedViewpointId}
               onRead={onRead}
-              onJobCreated={() => setJobsOpen(true)}
+              onContentLoaded={contentState.patchItem}
+              onOpenJobs={() => setJobsOpen(true)}
             />
           ) : (
-            <><p className="eyebrow">观点与证据</p><h2>选择一条内容</h2><p className="state-message">查看 AI 归纳、原始出处和可定位的原文证据。</p></>
+            <div className="detail-empty">
+              <span className="detail-empty-icon"><Icon name="book" size={30} /></span>
+              <p className="eyebrow">观点与证据</p>
+              <h2>从一条内容开始</h2>
+              <p>选择一条内容，即可查看 AI 归纳、出处与原文证据。</p>
+              <span className="detail-empty-hint"><Icon name="sparkles" size={15} />每个观点都能回到原文</span>
+            </div>
           )}
         </aside>
       </div>

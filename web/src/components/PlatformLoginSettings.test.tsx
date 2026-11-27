@@ -44,6 +44,35 @@ describe("PlatformLoginSettings", () => {
     expect(zhihu).not.toHaveTextContent("Cookie=");
   });
 
+  it("shows a Bilibili QR code and connects automatically after confirmation", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(apiClient, "listPlatformAuth")
+      .mockResolvedValueOnce([status("bilibili"), status("youtube"), status("zhihu")])
+      .mockResolvedValue([
+        status("bilibili", { session_saved: true, cookie_count: 4 }),
+        status("youtube"),
+        status("zhihu"),
+      ]);
+    const create = vi.spyOn(apiClient, "createBilibiliQRCode").mockResolvedValue({
+      id: "login-1",
+      qr_code: "data:image/png;base64,synthetic-qr",
+      expires_at: 1900000000,
+    });
+    const poll = vi.spyOn(apiClient, "pollBilibiliQRCode").mockResolvedValue({
+      status: "connected",
+      message: "哔哩哔哩已连接",
+      session: status("bilibili", { session_saved: true, cookie_count: 4 }),
+    });
+    render(<PlatformLoginSettings />);
+
+    await user.click(await screen.findByRole("button", { name: "扫码连接" }));
+    expect(screen.getByAltText("哔哩哔哩官方登录二维码")).toBeInTheDocument();
+    expect(create).toHaveBeenCalledOnce();
+    expect(await screen.findByText("已保存 4 项会话，可自动复用")).toBeInTheDocument();
+    expect(poll).toHaveBeenCalledWith("login-1");
+    expect(screen.queryByAltText("哔哩哔哩官方登录二维码")).not.toBeInTheDocument();
+  });
+
   it("clears only the selected local session and surfaces failures", async () => {
     const user = userEvent.setup();
     vi.spyOn(apiClient, "listPlatformAuth").mockResolvedValue([

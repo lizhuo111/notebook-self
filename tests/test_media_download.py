@@ -63,6 +63,9 @@ def test_media_downloader_is_independently_usable(tmp_path):
         "skip_download": False,
         "ignoreerrors": False,
         "noplaylist": True,
+        "socket_timeout": 30,
+        "retries": 2,
+        "extractor_retries": 1,
         "format": "bestaudio/best",
         "outtmpl": str(destination / "%(id)s.%(ext)s"),
     }

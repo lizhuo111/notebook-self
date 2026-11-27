@@ -1,15 +1,23 @@
 from __future__ import annotations
 
+from typing import Literal
 from uuid import UUID
 
-from sqlalchemy import delete, select
+from sqlalchemy import and_, case, delete, func, or_, select
 from sqlalchemy.orm import Session, sessionmaker
 
-from src.db.models import Content, Evidence, Viewpoint
+from src.db.models import Content, Evidence, LibraryItem, Source, Viewpoint
 from src.db.session import SessionLocal
 from src.schemas.analysis import normalize_topic
 from src.schemas.auth import Principal
-from src.schemas.viewpoints import EvidenceView, ViewpointComparison, ViewpointUpdate, ViewpointView
+from src.schemas.viewpoints import (
+    EvidenceView,
+    TopicSummary,
+    ViewpointComparison,
+    ViewpointFeedItem,
+    ViewpointUpdate,
+    ViewpointView,
+)
 from src.services.analysis import AnalysisService
 from src.services.brief_state import invalidate_for_content
 from src.services.media import owned_content
@@ -38,8 +46,12 @@ class ViewpointService:
         return viewpoint
 
     @staticmethod
-    def _serialize(session: Session, viewpoint: Viewpoint) -> ViewpointView:
-        evidence = session.scalars(
+    def _serialize(
+        session: Session,
+        viewpoint: Viewpoint,
+        evidence_list: list[Evidence] | None = None,
+    ) -> ViewpointView:
+        evidence = evidence_list if evidence_list is not None else session.scalars(
             select(Evidence)
             .where(Evidence.viewpoint_id == viewpoint.id)
             .order_by(Evidence.created_at, Evidence.id)
@@ -64,6 +76,124 @@ class ViewpointService:
             updated_at=viewpoint.updated_at,
             evidence=[EvidenceView.model_validate(item) for item in evidence],
         )
+
+    def list_topics(self, principal: Principal, *, limit: int = 50) -> list[TopicSummary]:
+        if not 1 <= limit <= 200:
+            raise ValueError("主题数量必须在 1 到 200 之间")
+        with self.session_factory() as session:
+            rows = session.execute(
+                select(
+                    Viewpoint.topic_key,
+                    func.min(Viewpoint.topic_label).label("topic_label"),
+                    func.count(Viewpoint.id).label("viewpoint_count"),
+                    func.sum(case((Viewpoint.type == "interpretation", 1), else_=0)).label("interpretation_count"),
+                    func.sum(case((Viewpoint.type == "prediction", 1), else_=0)).label("prediction_count"),
+                    func.count(func.distinct(Content.source_id)).label("source_count"),
+                    func.max(Content.published_at).label("latest_published_at"),
+                )
+                .join(Content, Content.id == Viewpoint.content_id)
+                .join(LibraryItem, LibraryItem.content_id == Content.id)
+                .join(Source, Source.id == Content.source_id)
+                .where(
+                    Viewpoint.user_id == principal.user_id,
+                    LibraryItem.user_id == principal.user_id,
+                    or_(Content.visibility == "public", Content.owner_user_id == principal.user_id),
+                    or_(Source.visibility == "public", Source.owner_user_id == principal.user_id),
+                )
+                .group_by(Viewpoint.topic_key)
+                .order_by(func.count(Viewpoint.id).desc(), func.max(Content.published_at).desc().nulls_last(), Viewpoint.topic_key)
+                .limit(limit)
+            ).all()
+            return [
+                TopicSummary(
+                    topic_key=row.topic_key,
+                    topic_label=row.topic_label,
+                    viewpoint_count=int(row.viewpoint_count or 0),
+                    interpretation_count=int(row.interpretation_count or 0),
+                    prediction_count=int(row.prediction_count or 0),
+                    source_count=int(row.source_count or 0),
+                    latest_published_at=row.latest_published_at,
+                )
+                for row in rows
+            ]
+
+    def list_viewpoints(
+        self,
+        principal: Principal,
+        *,
+        topic_key: str | None = None,
+        viewpoint_type: Literal["interpretation", "prediction"] | None = None,
+        source_id: UUID | None = None,
+        search: str | None = None,
+        limit: int = 50,
+    ) -> list[ViewpointFeedItem]:
+        if not 1 <= limit <= 100:
+            raise ValueError("观点数量必须在 1 到 100 之间")
+        statement = (
+            select(Viewpoint, Content, Source)
+            .join(Content, Content.id == Viewpoint.content_id)
+            .join(LibraryItem, LibraryItem.content_id == Content.id)
+            .join(Source, Source.id == Content.source_id)
+            .where(
+                Viewpoint.user_id == principal.user_id,
+                LibraryItem.user_id == principal.user_id,
+                or_(Content.visibility == "public", Content.owner_user_id == principal.user_id),
+                or_(Source.visibility == "public", Source.owner_user_id == principal.user_id),
+            )
+        )
+        if topic_key is not None and topic_key.strip():
+            statement = statement.where(Viewpoint.topic_key == normalize_topic(topic_key))
+        if viewpoint_type is not None:
+            statement = statement.where(Viewpoint.type == viewpoint_type)
+        if source_id is not None:
+            statement = statement.where(Content.source_id == source_id)
+        if search and search.strip():
+            escaped = search.strip().lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            pattern = f"%{escaped}%"
+            statement = statement.where(
+                or_(
+                    Viewpoint.topic_label.ilike(pattern, escape="\\"),
+                    Viewpoint.statement.ilike(pattern, escape="\\"),
+                    Viewpoint.rationale.ilike(pattern, escape="\\"),
+                    Source.name.ilike(pattern, escape="\\"),
+                    Content.title.ilike(pattern, escape="\\"),
+                )
+            )
+        statement = statement.order_by(
+            Content.published_at.desc().nulls_last(),
+            Viewpoint.created_at.desc(),
+            Viewpoint.position.asc(),
+        ).limit(limit)
+        with self.session_factory() as session:
+            rows = session.execute(statement).all()
+            viewpoint_ids = [viewpoint.id for viewpoint, _, _ in rows]
+            evidence_rows = (
+                session.scalars(
+                    select(Evidence)
+                    .where(Evidence.viewpoint_id.in_(viewpoint_ids))
+                    .order_by(Evidence.viewpoint_id, Evidence.created_at, Evidence.id)
+                ).all()
+                if viewpoint_ids
+                else []
+            )
+            evidence_by_viewpoint: dict[UUID, list[Evidence]] = {}
+            for item in evidence_rows:
+                evidence_by_viewpoint.setdefault(item.viewpoint_id, []).append(item)
+            results: list[ViewpointFeedItem] = []
+            for viewpoint, content, source in rows:
+                base = self._serialize(session, viewpoint, evidence_by_viewpoint.get(viewpoint.id, []))
+                results.append(
+                    ViewpointFeedItem(
+                        **base.model_dump(),
+                        source_id=source.id,
+                        source_name=source.name,
+                        platform=content.platform,
+                        content_title=content.title,
+                        published_at=content.published_at,
+                        canonical_url=content.canonical_url,
+                    )
+                )
+            return results
 
     def get_view(self, principal: Principal, viewpoint_id: UUID) -> ViewpointView:
         with self.session_factory() as session:
@@ -127,15 +257,27 @@ class ViewpointService:
             previous_row = session.execute(
                 select(Viewpoint, Content)
                 .join(Content, Content.id == Viewpoint.content_id)
+                .join(LibraryItem, LibraryItem.content_id == Content.id)
+                .join(Source, Source.id == Content.source_id)
                 .where(
                     Viewpoint.user_id == principal.user_id,
+                    LibraryItem.user_id == principal.user_id,
                     Viewpoint.type == "prediction",
                     Viewpoint.topic_key == current.topic_key,
                     Content.source_id == current_content.source_id,
+                    Content.id != current_content.id,
+                    or_(Content.visibility == "public", Content.owner_user_id == principal.user_id),
+                    or_(Source.visibility == "public", Source.owner_user_id == principal.user_id),
                     Content.published_at.is_not(None),
-                    Content.published_at < current_content.published_at,
+                    or_(
+                        Content.published_at < current_content.published_at,
+                        and_(
+                            Content.published_at == current_content.published_at,
+                            Content.imported_at < current_content.imported_at,
+                        ),
+                    ),
                 )
-                .order_by(Content.published_at.desc(), Viewpoint.position.desc())
+                .order_by(Content.published_at.desc(), Content.imported_at.desc(), Viewpoint.position.desc())
                 .limit(1)
             ).first()
             if previous_row is None:

@@ -1,8 +1,11 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ApiError, apiClient } from "./client";
+import { clearBackendConnection, saveBackendConnection } from "./runtime";
 
 describe("apiClient", () => {
+  beforeEach(() => clearBackendConnection());
+
   it("decodes typed responses and encodes content filters", async () => {
     const fetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
       new Response(JSON.stringify([]), { status: 200 }));
@@ -30,6 +33,20 @@ describe("apiClient", () => {
     expect(String(fetcher.mock.calls[0][0])).toBe("/api/v1/viewpoints/viewpoint%2F1/comparison");
     expect(String(fetcher.mock.calls[1][0])).toBe("/api/v1/imports/video");
     expect(fetcher.mock.calls[1][1]?.body).toBe(JSON.stringify({ url: "https://video.test/watch/1" }));
+  });
+
+  it("sends the selected source lookback range", async () => {
+    const fetcher = vi.fn(async () => new Response(JSON.stringify({}), { status: 201 }));
+    vi.stubGlobal("fetch", fetcher);
+
+    await apiClient.subscribeSource("https://space.bilibili.com/14804670", "默认", 7);
+
+    expect(fetcher).toHaveBeenCalledWith("/api/v1/sources", expect.objectContaining({
+      method: "POST",
+      body: JSON.stringify({
+        url: "https://space.bilibili.com/14804670", group_name: "默认", lookback_days: 7,
+      }),
+    }));
   });
 
   it("posts a Zhihu answer URL and decodes the article import response", async () => {
@@ -113,6 +130,34 @@ describe("apiClient", () => {
       ["/api/v1/auth/platforms/zhihu/session", "DELETE"],
     ]);
     expect(fetcher.mock.calls.every(([, init]) => !String(init?.body).includes("cookie"))).toBe(true);
+  });
+
+  it("uses the configured mobile backend and sends its token on every API request", async () => {
+    const fetcher = vi.fn(async () => new Response(JSON.stringify({ status: "ok", workers: {} }), { status: 200 }));
+    vi.stubGlobal("fetch", fetcher);
+    saveBackendConnection({ baseUrl: "http://192.168.1.10:8765", accessToken: "synthetic-token" });
+
+    await apiClient.getHealth();
+
+    expect(fetcher).toHaveBeenCalledWith("http://192.168.1.10:8765/api/v1/health", expect.objectContaining({
+      headers: expect.objectContaining({ "X-Notebook-Token": "synthetic-token" }),
+    }));
+  });
+
+  it("tests an explicit candidate connection without mutating persisted storage", async () => {
+    const fetcher = vi.fn(async () => new Response(JSON.stringify({ status: "ok", workers: {} }), { status: 200 }));
+    vi.stubGlobal("fetch", fetcher);
+    saveBackendConnection({ baseUrl: "http://192.168.1.10:8765", accessToken: "saved-token" });
+
+    await apiClient.getHealth({ baseUrl: "http://192.168.1.20:8765", accessToken: "candidate-token" });
+
+    expect(fetcher).toHaveBeenCalledWith("http://192.168.1.20:8765/api/v1/health", expect.objectContaining({
+      headers: expect.objectContaining({ "X-Notebook-Token": "candidate-token" }),
+    }));
+    await apiClient.getHealth();
+    expect(fetcher).toHaveBeenLastCalledWith("http://192.168.1.10:8765/api/v1/health", expect.objectContaining({
+      headers: expect.objectContaining({ "X-Notebook-Token": "saved-token" }),
+    }));
   });
 
   it("surfaces server errors without rendering untrusted content as HTML", async () => {

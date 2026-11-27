@@ -4,9 +4,9 @@ import re
 from datetime import datetime, timedelta
 from uuid import UUID, uuid4
 
-from sqlalchemy import and_, or_, select, update
+from sqlalchemy import and_, case, exists, not_, or_, select, update
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm import Session, aliased, sessionmaker
 
 from src.db.base import utcnow
 from src.db.models import Job
@@ -16,6 +16,13 @@ from src.schemas.auth import Principal
 
 
 BACKOFF_MINUTES = (1, 5, 15)
+KIND_PRIORITY: dict[str, int] = {
+    "brief": 10,
+    "analyze": 20,
+    "discover": 30,
+    "download": 40,
+    "transcribe": 50,
+}
 
 
 def sanitize_error(error: BaseException | str) -> str:
@@ -94,13 +101,32 @@ class JobService:
 
     @staticmethod
     def _claimable(now: datetime):
+        other_job = aliased(Job)
+        pending_pipeline = exists(
+            select(1).where(
+                other_job.user_id == Job.user_id,
+                other_job.kind.in_(("discover", "download", "transcribe", "analyze")),
+                other_job.status.in_(("queued", "running")),
+            )
+        )
+        scheduled_brief_waiting = and_(
+            Job.kind == "brief",
+            Job.idempotency_key.like("brief:%"),
+            Job.created_at > now - timedelta(minutes=30),
+            pending_pipeline,
+        )
         return and_(
             Job.run_after <= now,
+            not_(scheduled_brief_waiting),
             or_(
                 Job.status == "queued",
                 and_(Job.status == "running", Job.lease_expires_at < now),
             ),
         )
+
+    @staticmethod
+    def _priority_order():
+        return case(KIND_PRIORITY, value=Job.kind, else_=100)
 
     def claim(
         self,
@@ -118,7 +144,10 @@ class JobService:
                 if exclude_kinds is not None:
                     filters.append(Job.kind.not_in(exclude_kinds))
                 job_id = session.scalar(
-                    select(Job.id).where(*filters).order_by(Job.run_after, Job.created_at).limit(1)
+                    select(Job.id)
+                    .where(*filters)
+                    .order_by(self._priority_order(), Job.run_after, Job.created_at)
+                    .limit(1)
                 )
                 if job_id is None:
                     return None

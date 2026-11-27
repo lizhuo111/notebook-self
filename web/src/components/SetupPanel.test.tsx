@@ -13,6 +13,7 @@ describe("SetupPanel", () => {
   });
 
   it("shows read-only local files, provider defaults, redacted remote settings and authentication", async () => {
+    const user = userEvent.setup();
     const secret = "synthetic-secret-that-must-not-render";
     vi.spyOn(apiClient, "getSetup").mockResolvedValue({
       ...setupStatus,
@@ -23,6 +24,8 @@ describe("SetupPanel", () => {
     const dialog = await screen.findByRole("dialog", { name: "运行环境" });
     const overview = within(dialog).getByRole("region", { name: "配置概览" });
     expect(overview).toHaveTextContent("本地 FunASR（配置已就绪）");
+    expect(within(dialog).queryByRole("region", { name: "本地 FunASR" })).not.toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: /运行环境与诊断/ }));
 
     const local = within(dialog).getByRole("region", { name: "本地 FunASR" });
     expect(within(local).getAllByText("文件已找到")).toHaveLength(7);
@@ -51,6 +54,7 @@ describe("SetupPanel", () => {
   });
 
   it("also accepts the optional anonymous_allowed compatibility field", async () => {
+    const user = userEvent.setup();
     vi.spyOn(apiClient, "getSetup").mockResolvedValue({
       ...setupStatus,
       asr: {
@@ -60,11 +64,13 @@ describe("SetupPanel", () => {
     });
     render(<SetupPanel onClose={vi.fn()} />);
 
+    await user.click(await screen.findByRole("button", { name: /运行环境与诊断/ }));
     const remoteASR = await screen.findByRole("region", { name: "网络 ASR" });
     expect(remoteASR).toHaveTextContent("匿名访问（无需 API 密钥）");
   });
 
   it("renders structured recommendations and unavailable file details", async () => {
+    const user = userEvent.setup();
     vi.spyOn(apiClient, "getSetup").mockResolvedValue({
       ...setupStatus,
       status: "action_required",
@@ -90,6 +96,7 @@ describe("SetupPanel", () => {
     });
     render(<SetupPanel onClose={vi.fn()} />);
 
+    await user.click(await screen.findByRole("button", { name: /运行环境与诊断/ }));
     const local = await screen.findByRole("region", { name: "本地 FunASR" });
     expect(local).toHaveTextContent("运行文件缺失");
     expect(local).toHaveTextContent("未就绪");
@@ -109,8 +116,29 @@ describe("SetupPanel", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("配置暂不可用");
     await user.click(screen.getByRole("button", { name: "重新读取配置" }));
 
+    await user.click(await screen.findByRole("button", { name: /运行环境与诊断/ }));
     expect(await screen.findByRole("region", { name: "网络 ASR" })).toBeInTheDocument();
     expect(getSetup).toHaveBeenCalledTimes(2);
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("allows on-demand connectivity verification for configured LLM and cloud ASR", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(apiClient, "getSetup").mockResolvedValue(setupStatus);
+    const probe = vi.spyOn(apiClient, "probeSetup").mockResolvedValue({
+      target: "llm",
+      ok: true,
+      latency_ms: 42,
+      detail: "LLM 连通正常，已返回有效响应（42 ms）",
+      model: "kilo-auto/free",
+      base_url: "https://api.kilo.ai/api/gateway",
+    });
+    render(<SetupPanel onClose={vi.fn()} />);
+
+    await user.click(await screen.findByRole("button", { name: /运行环境与诊断/ }));
+    await user.click(screen.getByRole("button", { name: "验证LLM 观点分析连通性" }));
+
+    expect(probe).toHaveBeenCalledWith("llm");
+    expect(await screen.findByRole("status")).toHaveTextContent("LLM 连通正常");
   });
 });

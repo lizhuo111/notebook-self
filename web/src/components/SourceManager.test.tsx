@@ -19,8 +19,24 @@ describe("SourceManager", () => {
     await user.type(screen.getByLabelText("分组"), "宏观");
     await user.click(screen.getByRole("button", { name: "关注博主" }));
 
-    expect(subscribe).toHaveBeenCalledWith("https://youtube.com/@macro", "宏观");
+    expect(subscribe).toHaveBeenCalledWith("https://youtube.com/@macro", "宏观", 365);
     expect(await screen.findByRole("status")).toHaveTextContent("发现任务已排队");
+  });
+
+  it("sends the selected discovery range and does not claim downloads have completed", async () => {
+    const user = userEvent.setup();
+    const subscribe = vi.spyOn(apiClient, "subscribeSource").mockResolvedValue({
+      source_id: "source-3", subscription_id: "subscription-3", discovery_job_id: "job-3",
+    });
+    render(<SourceManager sources={[]} onClose={vi.fn()} onChanged={vi.fn()} />);
+
+    await user.type(screen.getByLabelText("博主主页链接"), "https://space.bilibili.com/14804670");
+    await user.selectOptions(screen.getByLabelText("回溯范围"), "30");
+    await user.click(screen.getByRole("button", { name: "关注博主" }));
+
+    expect(subscribe).toHaveBeenCalledWith("https://space.bilibili.com/14804670", "默认", 30);
+    expect(await screen.findByRole("status")).toHaveTextContent("最近 30 天内容的发现任务已排队");
+    expect(screen.getByRole("status")).not.toHaveTextContent("下载完成");
   });
 
   it("edits, stops and manually syncs an existing subscription", async () => {
@@ -64,7 +80,7 @@ describe("SourceManager", () => {
     await user.type(screen.getByLabelText("博主主页链接"), "https://www.zhihu.com/org/macro-observer");
     await user.click(screen.getByRole("button", { name: "关注博主" }));
 
-    expect(subscribe).toHaveBeenCalledWith("https://www.zhihu.com/org/macro-observer", "默认");
+    expect(subscribe).toHaveBeenCalledWith("https://www.zhihu.com/org/macro-observer", "默认", 365);
     expect(await screen.findByRole("status")).toHaveTextContent("发现任务已排队");
   });
 
@@ -79,5 +95,23 @@ describe("SourceManager", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("知乎来源仅支持 /people/… 或 /org/… 博主主页");
     expect(screen.getByLabelText("博主主页链接")).toHaveAttribute("aria-invalid", "true");
     expect(subscribe).not.toHaveBeenCalled();
+  });
+
+  it("hides sync for non-syncable archive sources and skips unsubscribed imported sources", () => {
+    render(
+      <SourceManager
+        sources={[
+          { ...source, source_id: "legacy-1", subscription_id: "sub-legacy", platform: "legacy", name: "历史导入", syncable: false, subscribed: true },
+          { ...source, source_id: "imp-1", subscription_id: null, platform: "wechat", name: "单篇公众号", syncable: false, subscribed: false },
+        ]}
+        onClose={vi.fn()}
+        onChanged={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("历史导入")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "同步 历史导入" })).not.toBeInTheDocument();
+    expect(screen.getByText(/不支持自动同步/)).toBeInTheDocument();
+    expect(screen.queryByText("单篇公众号")).not.toBeInTheDocument();
   });
 });

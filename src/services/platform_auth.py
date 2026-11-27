@@ -97,11 +97,11 @@ class PlatformAuthService:
         platform_spec(platform)
         with self._lock:
             run = self._runs.get(platform)
-            if run is not None and not run.done.is_set():
-                run.save = False
-                run.finish.set()
-                if not run.done.wait(timeout=20):
-                    raise PlatformAuthError("登录窗口仍在关闭，请稍后重试")
+        if run is not None and not run.done.is_set():
+            run.save = False
+            run.finish.set()
+            if not run.done.wait(timeout=20):
+                raise PlatformAuthError("登录窗口仍在关闭，请稍后重试")
         with self._lock:
             self._runs.pop(platform, None)
         self.store.clear(platform)

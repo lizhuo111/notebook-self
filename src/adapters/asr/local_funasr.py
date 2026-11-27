@@ -1,14 +1,15 @@
 from __future__ import annotations
 
 import locale
+import os
 import re
 import subprocess
-import wave
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Protocol
 
 from src.adapters.asr.base import ASRError, TranscriptResult, TranscriptSegmentInput
+from src.adapters.media.ffmpeg import FFmpegAudioExtractor, find_ffmpeg, is_pcm_wav
 from src.config import get_settings
 
 
@@ -96,18 +97,7 @@ class WindowsAudioExtractor(AudioExtractor):
 
     @staticmethod
     def _is_pcm_wav(path: Path) -> bool:
-        try:
-            if path.stat().st_size <= 44:
-                return False
-            with wave.open(str(path), "rb") as wav:
-                return (
-                    wav.getnchannels() == 1
-                    and wav.getsampwidth() == 2
-                    and wav.getframerate() == 16000
-                    and wav.getnframes() > 0
-                )
-        except (OSError, EOFError, wave.Error):
-            return False
+        return is_pcm_wav(path)
 
     def extract(self, input_path: Path, output_path: Path) -> Path:
         if input_path.suffix.lower() == ".wav" and self._is_pcm_wav(input_path):
@@ -135,6 +125,13 @@ class WindowsAudioExtractor(AudioExtractor):
         return output_path
 
 
+def _default_audio_extractor(root: Path, runner=subprocess.run) -> AudioExtractor:
+    project_root = root.parent if root.name == "asr" else root
+    if find_ffmpeg(project_root) is not None or os.name != "nt":
+        return FFmpegAudioExtractor(project_root, runner=runner)
+    return WindowsAudioExtractor(root, runner=runner)
+
+
 class LocalFunASRProvider:
     def __init__(
         self,
@@ -146,15 +143,21 @@ class LocalFunASRProvider:
         from src.services.file_lock import FileLock
 
         self.root = Path(root) if root is not None else get_settings().funasr_root
-        self.extractor = extractor or WindowsAudioExtractor(self.root, runner=runner)
+        self.extractor = extractor or _default_audio_extractor(self.root, runner=runner)
         self.runner = runner
         self._lock = FileLock(lock_path or self.root / ".funasr.lock")
+
+    def _runtime_executable(self) -> Path:
+        exe = self.root / "runtime/llama-funasr-cli.exe"
+        if os.name == "nt" or exe.exists():
+            return exe
+        return self.root / "runtime/llama-funasr-cli"
 
     def transcribe(self, audio_path: Path, *, language: str | None = None) -> TranscriptResult:
         with TemporaryDirectory(prefix="insights-funasr-") as directory:
             wav_path = self.extractor.extract(audio_path, Path(directory) / "audio.wav")
             command = [
-                _cli_path(self.root / "runtime/llama-funasr-cli.exe"),
+                _cli_path(self._runtime_executable()),
                 "--enc",
                 _cli_path(self.root / "gguf/funasr-encoder-f16.gguf"),
                 "-m",

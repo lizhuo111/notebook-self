@@ -1,4 +1,7 @@
+import { useState } from "react";
+
 import type { Brief } from "../api/types";
+import { Icon } from "./Icon";
 
 interface DailyBriefProps {
   brief: Brief | null;
@@ -10,6 +13,8 @@ interface DailyBriefProps {
   sourceNames?: Record<string, string>;
 }
 
+const DEFAULT_HIGHLIGHT_COUNT = 2;
+
 export function DailyBrief({
   brief,
   loading,
@@ -19,10 +24,14 @@ export function DailyBrief({
   onSelect,
   sourceNames = {},
 }: DailyBriefProps) {
+  const [expanded, setExpanded] = useState(false);
+  const visibleHighlights = expanded ? brief?.highlights ?? [] : brief?.highlights.slice(0, DEFAULT_HIGHLIGHT_COUNT) ?? [];
+  const hiddenCount = Math.max((brief?.highlights.length ?? 0) - visibleHighlights.length, 0);
+
   return (
     <section className="daily-brief" aria-label="今日简报">
       <div className="brief-heading">
-        <div><p className="eyebrow">每日总览</p><h2>今日简报</h2></div>
+        <div className="brief-title"><span className="brief-icon"><Icon name="sparkles" size={21} /></span><div><p className="eyebrow">每日总览</p><h2>今日简报</h2></div></div>
         {brief && <time dateTime={brief.brief_date}>{brief.brief_date}</time>}
       </div>
       {loading && <p className="state-message" role="status">正在读取简报…</p>}
@@ -45,14 +54,14 @@ export function DailyBrief({
           </div>
           {brief.summary && <p className="brief-summary">{brief.summary}</p>}
           <div className="brief-highlights">
-            {brief.highlights.map((highlight) => (
+            {visibleHighlights.map((highlight) => (
               <button
                 type="button"
                 className="brief-highlight"
                 key={`${highlight.content_id}-${highlight.viewpoint_id}`}
                 onClick={() => onSelect(highlight.content_id, highlight.viewpoint_id)}
               >
-                <span className="brief-source">{sourceNames[highlight.content_id] ?? "已入库来源"}</span>
+                <span className="brief-source">{brief.source_names?.[highlight.content_id] ?? sourceNames[highlight.content_id] ?? "已入库来源"}</span>
                 <span>{highlight.text}</span>
                 <span className="citation-label">查看观点与证据</span>
               </button>
@@ -61,6 +70,11 @@ export function DailyBrief({
               <p className="muted">当日暂无可归纳的结构化观点。</p>
             )}
           </div>
+          {brief.highlights.length > DEFAULT_HIGHLIGHT_COUNT && (
+            <button type="button" className="text-button brief-toggle" aria-expanded={expanded} onClick={() => setExpanded((value) => !value)}>
+              {expanded ? "收起重点" : `展开其余 ${hiddenCount} 条重点`}
+            </button>
+          )}
           <p className="ai-label">AI 归纳 · 每项重点均可追溯</p>
           <button type="button" className="text-button" onClick={onRefresh} disabled={refreshing}>
             {refreshing ? "简报任务处理中…" : "刷新简报"}

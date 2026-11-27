@@ -99,6 +99,45 @@ def test_discovery_skips_unavailable_without_blocking(service, adapter, principa
         assert session.query(LibraryItem).count() == 6
 
 
+def test_discovery_keeps_selected_lookback_across_syncs(service, adapter, principal, now):
+    subscription, _ = service.subscribe_with_job(
+        principal, "https://www.youtube.com/@macro", lookback_days=7,
+    )
+    adapter.pages = [
+        DiscoveryPage([
+            make_video_item("older", now - timedelta(days=8)),
+            make_video_item("recent", now - timedelta(days=2)),
+        ], None),
+    ]
+
+    result = service.discover_subscription(subscription.id, now)
+
+    assert [item.external_id for item in result.processable] == ["recent"]
+    assert adapter.since_values == [subscription.subscribed_at - timedelta(days=7)]
+    with service.session_factory() as session:
+        state = session.get(Subscription, subscription.id).sync_cursor
+        assert state == {
+            "next_cursor": None,
+            "last_published_at": (now - timedelta(days=2)).isoformat(),
+            "lookback_days": 7,
+        }
+
+    adapter.pages = [DiscoveryPage([], None)]
+    service.discover_subscription(subscription.id, now + timedelta(hours=1))
+
+    with service.session_factory() as session:
+        assert session.get(Subscription, subscription.id).sync_cursor["lookback_days"] == 7
+
+
+@pytest.mark.parametrize("lookback_days", [1, 366, "7"])
+def test_subscribe_rejects_unsupported_lookback(service, principal, adapter, lookback_days):
+    with pytest.raises(ValueError, match="回溯范围"):
+        service.subscribe_with_job(
+            principal, "https://www.youtube.com/@macro", lookback_days=lookback_days,
+        )
+    assert adapter.profile_calls == 0
+
+
 def test_repeated_discovery_is_idempotent_and_library_is_per_user(service, adapter, principal, session_factory, now):
     source_profile = adapter.profile("https://www.youtube.com/@macro")
     with service.session_factory() as session:
@@ -183,6 +222,34 @@ def test_download_never_expands_playlist(tmp_path):
     assert captured_options["noplaylist"] is True
 
 
+def test_metadata_requests_use_bounded_timeouts_and_no_retries():
+    options = {}
+
+    class FakeYDL:
+        def __init__(self, values):
+            options.update(values)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+        def extract_info(self, url, download):
+            return {"_type": "video", "id": "single", "title": "标题"}
+
+    item = YouTubeSourceAdapter(ydl_factory=FakeYDL).video("https://youtu.be/single")
+
+    profile = YouTubeSourceAdapter(ydl_factory=FakeYDL).profile("https://youtube.com/@example")
+
+    assert item.external_id == "single"
+    assert profile.external_id == "single"
+    assert options["playlistend"] == 1
+    assert options["socket_timeout"] == 20
+    assert options["retries"] == 0
+    assert options["extractor_retries"] == 0
+
+
 def test_ytdlp_fetches_details_when_flat_entries_lack_exact_dates():
     calls = []
 
@@ -221,6 +288,19 @@ def test_ytdlp_fetches_details_when_flat_entries_lack_exact_dates():
     assert page.items[0].availability == "available"
     assert page.items[0].canonical_url == "https://www.youtube.com/watch?v=short"
     assert len(calls) == 2
+
+
+def test_discovery_does_not_hide_programming_errors_as_unavailable(monkeypatch):
+    adapter = YouTubeSourceAdapter()
+    monkeypatch.setattr(adapter, "_extract", lambda url, flat=False: {
+        "_type": "playlist",
+        "entries": [{"_type": "video", "id": "broken", "url": "https://youtu.be/broken"}],
+    })
+    monkeypatch.setattr(adapter, "_to_item", lambda info: (_ for _ in ()).throw(ValueError("programming bug")))
+    source = Source(platform="youtube", external_id="channel-1", canonical_url="https://youtube.com/@c", name="频道")
+
+    with pytest.raises(ValueError, match="programming bug"):
+        adapter.discover(source, datetime.now(UTC))
 
 
 def test_registry_recognizes_bilibili(adapter):
@@ -343,3 +423,245 @@ def test_ytdlp_platform_failures_are_actionable_and_sanitized(tmp_path):
 
     with pytest.raises(SourceUnavailableError, match="手动导入"):
         YouTubeSourceAdapter(ydl_factory=EmptyYDL).video("https://youtu.be/single")
+
+
+def test_ytdlp_discover_stops_early_after_consecutive_entries_older_than_since():
+    since = datetime(2026, 11, 20, 0, 0, tzinfo=UTC)
+    detail_calls = []
+
+    def entry_generator():
+        yield {"_type": "url", "id": "recent-1", "url": "https://youtu.be/recent-1"}
+        for index in range(10):
+            yield {"_type": "url", "id": f"old-{index}", "url": f"https://youtu.be/old-{index}"}
+
+    class FakeYDL:
+        def __init__(self, options):
+            self.options = options
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+        def extract_info(self, url, download):
+            if self.options.get("extract_flat"):
+                return {"_type": "playlist", "entries": entry_generator()}
+            detail_calls.append(url)
+            video_id = url.rsplit("/", 1)[-1]
+            published = since + timedelta(hours=1) if video_id == "recent-1" else since - timedelta(days=1)
+            return {
+                "_type": "video",
+                "id": video_id,
+                "title": video_id,
+                "webpage_url": f"https://www.youtube.com/watch?v={video_id}",
+                "timestamp": published.timestamp(),
+                "availability": "public",
+                "live_status": "not_live",
+                "channel_id": "channel-1",
+                "channel": "频道",
+            }
+
+    adapter = YouTubeSourceAdapter(ydl_factory=FakeYDL)
+    source = Source(platform="youtube", external_id="channel-1", canonical_url="https://youtube.com/@c", name="频道")
+    page = adapter.discover(source, since)
+
+    assert [item.external_id for item in page.items] == ["recent-1"]
+    assert detail_calls == [
+        "https://youtu.be/recent-1",
+        "https://youtu.be/old-0",
+        "https://youtu.be/old-1",
+        "https://youtu.be/old-2",
+    ]
+
+
+def test_ytdlp_discover_skips_detail_fetches_for_flat_entries_older_than_since():
+    since = datetime(2026, 11, 20, 0, 0, tzinfo=UTC)
+    detail_calls = []
+
+    class FakeYDL:
+        def __init__(self, options):
+            self.options = options
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+        def extract_info(self, url, download):
+            if self.options.get("extract_flat"):
+                return {
+                    "_type": "playlist",
+                    "entries": [
+                        {"_type": "url", "id": "recent-1", "url": "https://youtu.be/recent-1", "timestamp": (since + timedelta(hours=2)).timestamp()},
+                        {"_type": "url", "id": "old-ts", "url": "https://youtu.be/old-ts", "timestamp": (since - timedelta(hours=1)).timestamp()},
+                        {"_type": "url", "id": "old-date", "url": "https://youtu.be/old-date", "upload_date": "20261110"},
+                        {"_type": "url", "id": "old-ts-2", "url": "https://youtu.be/old-ts-2", "timestamp": (since - timedelta(days=5)).timestamp()},
+                        {"_type": "url", "id": "never-visited", "url": "https://youtu.be/never-visited"},
+                    ],
+                }
+            detail_calls.append(url)
+            return {
+                "_type": "video",
+                "id": "recent-1",
+                "title": "recent-1",
+                "webpage_url": "https://www.youtube.com/watch?v=recent-1",
+                "timestamp": (since + timedelta(hours=2)).timestamp(),
+                "availability": "public",
+                "live_status": "not_live",
+                "channel_id": "channel-1",
+                "channel": "频道",
+            }
+
+    adapter = YouTubeSourceAdapter(ydl_factory=FakeYDL)
+    source = Source(platform="youtube", external_id="channel-1", canonical_url="https://youtube.com/@c", name="频道")
+    page = adapter.discover(source, since)
+
+    assert [item.external_id for item in page.items] == ["recent-1"]
+    assert detail_calls == ["https://youtu.be/recent-1"]
+
+
+def test_ytdlp_discover_tolerates_pinned_old_videos_before_recent_uploads():
+    since = datetime(2026, 11, 20, 0, 0, tzinfo=UTC)
+
+    class FakeYDL:
+        def __init__(self, options):
+            self.options = options
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+        def extract_info(self, url, download):
+            if self.options.get("extract_flat"):
+                return {
+                    "_type": "playlist",
+                    "entries": [
+                        {"_type": "url", "id": "pinned-1", "url": "https://youtu.be/pinned-1", "timestamp": (since - timedelta(days=90)).timestamp()},
+                        {"_type": "url", "id": "pinned-2", "url": "https://youtu.be/pinned-2", "timestamp": (since - timedelta(days=60)).timestamp()},
+                        {"_type": "url", "id": "recent-1", "url": "https://youtu.be/recent-1", "timestamp": (since + timedelta(hours=3)).timestamp()},
+                        {"_type": "url", "id": "old-1", "url": "https://youtu.be/old-1", "timestamp": (since - timedelta(days=1)).timestamp()},
+                        {"_type": "url", "id": "old-2", "url": "https://youtu.be/old-2", "timestamp": (since - timedelta(days=2)).timestamp()},
+                        {"_type": "url", "id": "old-3", "url": "https://youtu.be/old-3", "timestamp": (since - timedelta(days=3)).timestamp()},
+                    ],
+                }
+            return {
+                "_type": "video",
+                "id": "recent-1",
+                "title": "recent-1",
+                "webpage_url": "https://www.youtube.com/watch?v=recent-1",
+                "timestamp": (since + timedelta(hours=3)).timestamp(),
+                "availability": "public",
+                "live_status": "not_live",
+                "channel_id": "channel-1",
+                "channel": "频道",
+            }
+
+    adapter = YouTubeSourceAdapter(ydl_factory=FakeYDL)
+    source = Source(platform="youtube", external_id="channel-1", canonical_url="https://youtube.com/@c", name="频道")
+    page = adapter.discover(source, since)
+
+    assert [item.external_id for item in page.items] == ["recent-1"]
+
+
+def test_resubscribe_reenables_expands_lookback_and_enqueues_new_discovery(service, adapter, principal, now):
+    subscription, initial_job = service.subscribe_with_job(
+        principal, "https://www.youtube.com/@macro", lookback_days=7,
+    )
+    adapter.pages = [DiscoveryPage([make_video_item("recent", now - timedelta(days=1))], None)]
+    service.discover_subscription(subscription.id, now)
+    with service.session_factory() as session:
+        job = session.get(Job, initial_job.id)
+        job.status = "succeeded"
+        sub = session.get(Subscription, subscription.id)
+        sub.enabled = False
+        session.commit()
+
+    resub, second_job = service.subscribe_with_job(
+        principal, "https://www.youtube.com/@macro", lookback_days=365,
+    )
+    assert second_job.id != initial_job.id
+    with service.session_factory() as session:
+        sub = session.get(Subscription, resub.id)
+        assert sub.enabled is True
+        assert sub.sync_cursor["lookback_days"] == 365
+        assert sub.sync_cursor["last_published_at"] is None
+        session.get(Job, second_job.id).status = "succeeded"
+        session.commit()
+
+    _, third_job = service.subscribe_with_job(
+        principal, "https://www.youtube.com/@macro", lookback_days=365,
+    )
+    assert third_job.id != second_job.id
+
+
+def test_successful_sync_clears_stale_historical_failed_job_error(service, adapter, principal, now):
+    subscription, _ = service.subscribe_with_job(principal, "https://www.youtube.com/@macro")
+    with service.session_factory() as session:
+        old_failed = Job(
+            user_id=principal.user_id,
+            kind="discover",
+            status="failed",
+            idempotency_key="old-failed-discover",
+            subscription_id=subscription.id,
+            last_error="昨日网络超时",
+            created_at=now - timedelta(hours=2),
+            updated_at=now - timedelta(hours=2),
+        )
+        session.add(old_failed)
+        session.commit()
+
+    before = service.list_sources(principal)
+    assert before[0].last_error == "昨日网络超时"
+
+    adapter.pages = [DiscoveryPage([], None)]
+    service.discover_subscription(subscription.id, now)
+
+    after = service.list_sources(principal)
+    assert after[0].last_error is None
+
+
+def test_reimporting_video_with_different_asr_provider_enqueues_new_download(service, adapter, principal):
+    first = service.import_video(principal, "https://www.youtube.com/watch?v=single", asr_provider="local")
+    with service.session_factory() as session:
+        first_job = session.scalar(select(Job).where(Job.content_id == first.id, Job.kind == "download"))
+        first_job.status = "succeeded"
+        session.commit()
+
+    service.import_video(principal, "https://www.youtube.com/watch?v=single", asr_provider="openai")
+
+    with service.session_factory() as session:
+        jobs = session.scalars(select(Job).where(Job.content_id == first.id, Job.kind == "download").order_by(Job.created_at)).all()
+        assert len(jobs) == 2
+        assert jobs[0].payload == {"asr_provider": "local"}
+        assert jobs[1].payload == {"asr_provider": "openai"}
+        assert jobs[1].status == "queued"
+
+
+def test_live_entry_keeps_cursor_from_skipping_it_after_newer_video_succeeds(service, adapter, principal, now):
+    subscription, _ = service.subscribe_with_job(principal, "https://www.youtube.com/@macro", lookback_days=7)
+    live_time = now - timedelta(hours=4)
+    newer_time = now - timedelta(hours=1)
+    adapter.pages = [
+        DiscoveryPage([
+            make_video_item("newer-vod", newer_time),
+            make_video_item("live-stream", live_time, availability="live"),
+        ], None)
+    ]
+
+    first = service.discover_subscription(subscription.id, now)
+    assert [item.external_id for item in first.processable] == ["newer-vod"]
+    assert first.unavailable["live-stream"] == "live"
+
+    adapter.pages = [
+        DiscoveryPage([
+            make_video_item("live-stream", live_time, availability="available"),
+        ], None)
+    ]
+    second = service.discover_subscription(subscription.id, now + timedelta(hours=1))
+    assert [item.external_id for item in second.processable] == ["live-stream"]
+
+

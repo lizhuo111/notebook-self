@@ -40,6 +40,14 @@ coverage/
 playwright-report/
 test-results/
 
+# Android and local build tools
+web/android/.gradle/
+web/android/app/build/
+web/android/local.properties
+web/android/.idea/
+*.apk
+*.aab
+
 # Logs and editor files
 *.log
 .vscode/

@@ -28,9 +28,9 @@ export function SourceSidebar({
 
   return (
     <div className="sidebar-inner">
-      <div className="pane-heading">
-        <h2>我的关注</h2>
-        <span className="muted">{sources.length} 个来源</span>
+      <div className="pane-heading sidebar-heading">
+        <div><p className="eyebrow">研究资料库</p><h2>我的关注</h2></div>
+        <span className="source-total">{sources.length}</span>
       </div>
       <button
         className={`source-row ${selectedSourceId === undefined ? "selected" : ""}`}
@@ -57,7 +57,7 @@ export function SourceSidebar({
         <section className="source-group" key={group} aria-label={group}>
           <h3>{group}</h3>
           {items.map((source) => (
-            <div className="source-item" key={source.source_id}>
+            <div className={`source-item platform-${source.platform}`} key={source.source_id}>
               <button
                 type="button"
                 className={`source-row ${selectedSourceId === source.source_id ? "selected" : ""}`}
@@ -71,7 +71,7 @@ export function SourceSidebar({
               </button>
               <div className="source-meta">
                 <span>{platformName(source.platform)}</span>
-                {!source.enabled && <span>已停用</span>}
+                {source.subscribed === false ? <span>导入来源</span> : !source.enabled && <span>已停用</span>}
               </div>
               {source.last_error && <p className="source-error">{source.last_error}</p>}
             </div>

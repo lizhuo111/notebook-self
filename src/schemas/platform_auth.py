@@ -12,3 +12,15 @@ class PlatformAuthStatus(BaseModel):
     cookie_count: int
     saved_at: datetime | None
     error: str | None
+
+
+class BilibiliQRCodeResponse(BaseModel):
+    id: str
+    qr_code: str
+    expires_at: int
+
+
+class BilibiliQRStatusResponse(BaseModel):
+    status: Literal["pending", "scanned", "connected", "expired", "error"]
+    message: str
+    session: PlatformAuthStatus | None = None

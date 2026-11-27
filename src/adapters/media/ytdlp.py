@@ -46,6 +46,9 @@ class YtDlpMediaDownloader:
             "skip_download": False,
             "ignoreerrors": False,
             "noplaylist": True,
+            "socket_timeout": 30,
+            "retries": 2,
+            "extractor_retries": 1,
             "format": "bestaudio/best",
             "outtmpl": str(destination / "%(id)s.%(ext)s"),
         }
@@ -64,5 +67,5 @@ class YtDlpMediaDownloader:
                 else:
                     path = Path(ydl.prepare_filename(info))
         except yt_dlp.utils.DownloadError:
-            raise SourceFetchError("无法读取平台内容；请稍后重试、检查公开访问或改用手动导入") from None
+            raise SourceFetchError("平台拒绝访问或下载超时；可检查公开访问、登录后重试，或改用手动导入") from None
         return self._validate_output(path, destination)

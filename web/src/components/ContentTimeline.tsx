@@ -2,6 +2,7 @@ import { useState, type FormEvent, type ReactNode } from "react";
 
 import type { Content } from "../api/types";
 import { contentTypeName, platformName } from "../utils/contentLabels";
+import { Icon } from "./Icon";
 
 const contentTypeFilters = [
   ["", "全部"],
@@ -66,20 +67,23 @@ export function ContentTimeline({
   const hasFilters = Boolean(search.trim() || contentType);
   return (
     <section className="content-timeline" aria-label="内容时间线">
-      <div className="pane-heading">
-        <h2>内容时间线</h2>
-        <span className="muted">{loading ? "正在读取" : `已加载 ${items.length} 条 · 最新优先`}</span>
+      <div className="pane-heading timeline-heading">
+        <div><p className="eyebrow">持续收集，持续思考</p><h2>内容时间线</h2></div>
+        <span className="timeline-count">{loading ? "正在读取" : `${items.length} 条内容`}</span>
       </div>
       {onSearch && (
         <form className="search-form" role="search" onSubmit={submit}>
           <label className="sr-only" htmlFor="content-search">搜索本地内容</label>
-          <input
-            id="content-search"
-            type="search"
-            placeholder="搜索标题、观点、正文或转写"
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
-          />
+          <div className="search-input-wrap">
+            <Icon name="search" size={17} />
+            <input
+              id="content-search"
+              type="search"
+              placeholder="搜索标题、观点、正文或转写"
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+            />
+          </div>
           <button type="submit" className="secondary-button">搜索</button>
           <p className="search-note">仅搜索已入库内容，不进行平台内容发现</p>
         </form>
@@ -99,7 +103,6 @@ export function ContentTimeline({
               >{label}</button>
             ))}
           </div>
-          <span className="filter-note">仅筛选已入库内容</span>
         </div>
       )}
       {loading && (
@@ -121,13 +124,13 @@ export function ContentTimeline({
           const predictions = item.viewpoints.filter((viewpoint) => viewpoint.type === "prediction").length;
           const interpretations = item.viewpoints.length - predictions;
           return (
-            <article className={`timeline-entry ${selectedId === item.id ? "selected" : ""}`} key={item.id}>
+            <article className={`timeline-entry platform-${item.platform} ${selectedId === item.id ? "selected" : ""}`} key={item.id}>
               <button type="button" className="entry-button" onClick={() => onSelect(item.id)}>
                 <span className="entry-meta">
-                  <span className="entry-source">{item.source_name}</span>
+                  <span className="entry-source-wrap"><span className="entry-avatar">{item.source_name.slice(0, 1)}</span><span className="entry-source">{item.source_name}</span></span>
                   <time dateTime={item.published_at ?? undefined}>{formatDate(item.published_at)}</time>
                 </span>
-                <span className="entry-title">{item.title}</span>
+                <span className="entry-title">{item.unread && <span className="unread-dot" aria-hidden="true" />}{item.title}</span>
                 <span className="entry-summary">{summaryPreview(item.summary)}</span>
                 <span className="entry-labels">
                   <span className="tag platform-tag">{platformName(item.platform)}</span>

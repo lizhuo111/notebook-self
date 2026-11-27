@@ -19,6 +19,8 @@ class Settings(BaseSettings):
     local_mode: bool = True
     local_user_id: UUID = LOCAL_USER_ID
     local_user_name: str = "Local User"
+    mobile_access_token: SecretStr | None = None
+    public_access_token_required: bool = False
 
     openai_api_key: SecretStr | None = None
     openai_base_url: str = "https://api.openai.com/v1"
@@ -34,7 +36,7 @@ class Settings(BaseSettings):
     asr_timeout_seconds: float = Field(default=600, gt=0)
     asr_model: str = "whisper-1"
     asr_provider: str = "local"
-    local_asr_concurrency: int = 1
+    local_asr_concurrency: int = Field(default=1, ge=1)
     cloud_asr_concurrency: int = Field(default=2, ge=1)
     chunk_size: int = 24000
     funasr_root: Path = Path("asr")
@@ -70,8 +72,13 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def require_loopback_without_authentication(self):
-        if self.host not in {"127.0.0.1", "localhost", "::1"}:
-            raise ValueError("Non-loopback binding requires a real authentication and security configuration")
+        token = self.mobile_access_token.get_secret_value().strip() if self.mobile_access_token else ""
+        if token and len(token) < 32:
+            raise ValueError("MOBILE_ACCESS_TOKEN must contain at least 32 characters")
+        if self.host not in {"127.0.0.1", "localhost", "::1"} and not token:
+            raise ValueError("Non-loopback binding requires MOBILE_ACCESS_TOKEN with at least 32 characters")
+        if self.public_access_token_required and not token:
+            raise ValueError("PUBLIC_ACCESS_TOKEN_REQUIRED requires MOBILE_ACCESS_TOKEN with at least 32 characters")
         return self
 
 

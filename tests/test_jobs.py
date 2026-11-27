@@ -190,3 +190,58 @@ def test_manual_sync_uses_request_id_for_idempotency(session_factory, job_servic
     second = scheduler.enqueue_manual(subscription_id, frozen_now, request_id="request-1")
 
     assert first.id == second.id
+
+
+def test_claim_prioritizes_interactive_jobs_over_bulk_downloads(job_service, principal, frozen_now):
+    download = job_service.enqueue(principal, "download", "dl-1", run_after=frozen_now - timedelta(minutes=3))
+    discover = job_service.enqueue(principal, "discover", "disc-1", run_after=frozen_now - timedelta(minutes=2))
+    analyze = job_service.enqueue(principal, "analyze", "an-1", run_after=frozen_now - timedelta(minutes=1))
+    brief = job_service.enqueue(principal, "brief", "br-1", run_after=frozen_now)
+
+    claimed = [
+        job_service.claim(uuid4(), frozen_now),
+        job_service.claim(uuid4(), frozen_now),
+        job_service.claim(uuid4(), frozen_now),
+        job_service.claim(uuid4(), frozen_now),
+    ]
+
+    assert [job.id for job in claimed] == [brief.id, analyze.id, discover.id, download.id]
+
+
+def test_scheduled_brief_waits_for_active_pipeline_while_manual_refresh_runs_immediately(
+    job_service, principal, frozen_now
+):
+    discover = job_service.enqueue(principal, "discover", "discover:sub-1:2026-11-26", run_after=frozen_now)
+    scheduled_brief = job_service.enqueue(
+        principal,
+        "brief",
+        f"brief:{principal.user_id}:2026-11-26",
+        payload={"brief_date": "2026-11-26"},
+        run_after=frozen_now,
+    )
+
+    # While discover is active, scheduled brief must not jump ahead.
+    first_claim = job_service.claim("worker-a", frozen_now, kinds=["brief"])
+    assert first_claim is None
+
+    # Manual refresh is not blocked by active discovery.
+    manual_brief = job_service.enqueue(
+        principal,
+        "brief",
+        f"brief-refresh:{principal.user_id}:2026-11-26:manual",
+        payload={"brief_date": "2026-11-26"},
+        run_after=frozen_now,
+    )
+    claimed_manual = job_service.claim("worker-a", frozen_now, kinds=["brief"])
+    assert claimed_manual.id == manual_brief.id
+    job_service.succeed(manual_brief.id, "worker-a")
+
+    # Once discover finishes, scheduled brief becomes claimable.
+    claimed_discover = job_service.claim("worker-b", frozen_now, kinds=["discover"])
+    assert claimed_discover.id == discover.id
+    job_service.succeed(discover.id, "worker-b")
+
+    claimed_scheduled = job_service.claim("worker-a", frozen_now, kinds=["brief"])
+    assert claimed_scheduled.id == scheduled_brief.id
+
+

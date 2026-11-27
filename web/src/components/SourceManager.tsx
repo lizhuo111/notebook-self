@@ -27,14 +27,18 @@ function SourceEditor({ source, onChanged, onMessage }: {
   const [busy, setBusy] = useState(false);
   const canonicalUrl = safeExternalUrl(source.canonical_url);
 
+  const subscriptionId = source.subscription_id;
+  const syncable = source.syncable !== false;
+
   async function save(event: FormEvent) {
     event.preventDefault();
+    if (!subscriptionId) return;
     setBusy(true);
     try {
-      await apiClient.updateSubscription(source.subscription_id, {
+      await apiClient.updateSubscription(subscriptionId, {
         alias: alias.trim() || null,
         group_name: group.trim() || "默认",
-        enabled,
+        enabled: syncable ? enabled : false,
       });
       onMessage("订阅已保存");
       onChanged();
@@ -46,9 +50,10 @@ function SourceEditor({ source, onChanged, onMessage }: {
   }
 
   async function sync() {
+    if (!subscriptionId || !syncable) return;
     setBusy(true);
     try {
-      await apiClient.syncSubscription(source.subscription_id);
+      await apiClient.syncSubscription(subscriptionId);
       onMessage("同步任务已排队，可在任务中心查看进度");
     } catch (reason) {
       onMessage(messageFor(reason), true);
@@ -63,13 +68,19 @@ function SourceEditor({ source, onChanged, onMessage }: {
       {canonicalUrl && <a href={canonicalUrl} target="_blank" rel="noreferrer noopener">打开博主主页</a>}
       <label>显示名称<input value={alias} onChange={(event) => setAlias(event.target.value)} placeholder={source.name} /></label>
       <label>所属分组<input aria-label={`分组 ${source.name}`} value={group} onChange={(event) => setGroup(event.target.value)} required /></label>
-      <label className="checkbox-label">
-        <input type="checkbox" checked={enabled} onChange={(event) => setEnabled(event.target.checked)} aria-label={`启用 ${source.name}`} />
-        接收自动更新
-      </label>
+      {syncable ? (
+        <label className="checkbox-label">
+          <input type="checkbox" checked={enabled} onChange={(event) => setEnabled(event.target.checked)} aria-label={`启用 ${source.name}`} />
+          接收自动更新
+        </label>
+      ) : (
+        <p className="form-note">该来源仅用于归档阅读，不支持自动同步。</p>
+      )}
       <div className="inline-actions">
         <button type="submit" className="secondary-button" disabled={busy} aria-label={`保存 ${source.name}`}>保存设置</button>
-        <button type="button" className="text-button" disabled={busy} onClick={sync} aria-label={`同步 ${source.name}`}>立即同步</button>
+        {syncable && (
+          <button type="button" className="text-button" disabled={busy} onClick={sync} aria-label={`同步 ${source.name}`}>立即同步</button>
+        )}
       </div>
       {source.last_error && <p className="source-error">{source.last_error}</p>}
     </form>
@@ -79,6 +90,7 @@ function SourceEditor({ source, onChanged, onMessage }: {
 export function SourceManager({ sources, onClose, onChanged }: SourceManagerProps) {
   const [url, setUrl] = useState("");
   const [group, setGroup] = useState("默认");
+  const [lookbackDays, setLookbackDays] = useState(365);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState(false);
@@ -102,9 +114,9 @@ export function SourceManager({ sources, onClose, onChanged }: SourceManagerProp
     setBusy(true);
     report("");
     try {
-      await apiClient.subscribeSource(url.trim(), group.trim() || "默认");
+      await apiClient.subscribeSource(url.trim(), group.trim() || "默认", lookbackDays);
       setUrl("");
-      report("已添加来源，365 天内容发现任务已排队");
+      report(`已添加来源，最近 ${lookbackDays} 天内容的发现任务已排队，可在任务中心查看进度`);
       onChanged();
     } catch (reason) {
       report(messageFor(reason), true);
@@ -146,16 +158,26 @@ export function SourceManager({ sources, onClose, onChanged }: SourceManagerProp
             />
           </label>
           <label>分组<input value={group} onChange={(event) => setGroup(event.target.value)} required /></label>
+          <label>
+            回溯范围
+            <select value={lookbackDays} onChange={(event) => setLookbackDays(Number(event.target.value))}>
+              {[7, 30, 90, 365].map((days) => <option key={days} value={days}>最近 {days} 天</option>)}
+            </select>
+          </label>
           <button type="submit" className="primary-button" disabled={busy}>{busy ? "正在添加…" : "关注博主"}</button>
         </form>
-        <p className="form-note" id="source-url-help">支持 YouTube 频道、B 站空间，以及知乎 people/org 主页。首次添加将回溯最近 365 天的内容；历史内容不会计入今日简报。</p>
+        <p className="form-note" id="source-url-help">支持 YouTube 频道、B 站空间，以及知乎 people/org 主页。后续同步沿用所选范围；历史内容不会计入今日简报。</p>
         {urlError && <p className="field-error" id="source-url-error" role="alert">{urlError}</p>}
         {message && (error
           ? <div className="error-message" role="alert">{message}</div>
           : <p className="success-message" role="status">{message}</p>)}
         <div className="source-editors">
-          {sources.map((source) => <SourceEditor key={source.source_id} source={source} onChanged={onChanged} onMessage={report} />)}
-          {sources.length === 0 && <p className="muted">添加来源后，可在这里修改分组、暂停更新或手动同步。</p>}
+          {sources
+            .filter((source) => source.subscription_id !== null && source.subscribed !== false)
+            .map((source) => <SourceEditor key={source.source_id} source={source} onChanged={onChanged} onMessage={report} />)}
+          {sources.every((source) => source.subscription_id === null || source.subscribed === false) && (
+            <p className="muted">添加来源后，可在这里修改分组、暂停更新或手动同步。</p>
+          )}
         </div>
       </section>
     </div>

@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { apiClient } from "../api/client";
+import { appEvents } from "../api/events";
 import type { Job } from "../api/types";
 
 const JOB_POLL_INTERVAL = 5_000;
@@ -24,7 +25,11 @@ function kindLabel(kind: string) {
   return kindLabels[kind] ?? `其他任务（${kind}）`;
 }
 
-export function JobCenter() {
+interface JobCenterProps {
+  onSelectContent?: (contentId: string) => void;
+}
+
+export function JobCenter({ onSelectContent }: JobCenterProps = {}) {
   const [jobs, setJobs] = useState<Job[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -32,6 +37,7 @@ export function JobCenter() {
   const [retrying, setRetrying] = useState<string | null>(null);
   const [lastUpdatedAt, setLastUpdatedAt] = useState<Date | null>(null);
   const [revision, setRevision] = useState(0);
+  const previousActiveRef = useRef<number | null>(null);
   const reload = useCallback(() => setRevision((value) => value + 1), []);
   const hasActiveJobs = jobs.some((job) => job.status === "queued" || job.status === "running");
   const activeCount = jobs.filter((job) => job.status === "queued" || job.status === "running").length;
@@ -42,6 +48,11 @@ export function JobCenter() {
     apiClient.listJobs()
       .then((items) => {
         if (active) {
+          const nextActive = items.filter((job) => job.status === "queued" || job.status === "running").length;
+          if (previousActiveRef.current !== null && nextActive < previousActiveRef.current) {
+            appEvents.emit("jobs-settled", { completedCount: previousActiveRef.current - nextActive });
+          }
+          previousActiveRef.current = nextActive;
           setJobs(items);
           setError(null);
           setLastUpdatedAt(new Date());
@@ -123,28 +134,55 @@ export function JobCenter() {
         : <p role="status" className="success-message">{feedback.text}</p>)}
       {!loading && !error && jobs.length === 0 && <p className="state-message">暂无处理任务。</p>}
       <div className="job-list">
-        {jobs.map((job) => (
-          <article className="job-item" key={job.id}>
-            <div className="job-heading">
-              <h3>{kindLabel(job.kind)}</h3>
-              <span className={`tag job-${job.status}`}>{statusLabels[job.status]}</span>
-            </div>
-            <p className="muted">
-              尝试次数：{job.attempt} · <time dateTime={job.updated_at}>{new Date(job.updated_at).toLocaleString("zh-CN")}</time>
-            </p>
-            {job.status === "failed" && job.last_error && (
-              <p className="error-message"><strong>失败原因：</strong><span>{job.last_error}</span></p>
-            )}
-            {job.status === "failed" && (
-              <button
-                type="button"
-                className="secondary-button"
-                onClick={() => void retry(job)}
-                disabled={retrying !== null}
-              >{retrying === job.id ? "正在重新排队…" : "重试任务"}</button>
-            )}
-          </article>
-        ))}
+        {jobs.map((job) => {
+          const inRetryBackoff = job.status === "queued" && job.attempt > 0 && Boolean(job.last_error || job.last_failed_at);
+          return (
+            <article className="job-item" key={job.id}>
+              <div className="job-heading">
+                <h3>{kindLabel(job.kind)}</h3>
+                <span className={`tag job-${job.status}`}>{inRetryBackoff ? "等待自动重试" : statusLabels[job.status]}</span>
+              </div>
+              {(job.content_title || job.source_name) && (
+                <p className="job-target">
+                  {job.source_name && <span>{job.source_name}</span>}
+                  {job.source_name && job.content_title && " · "}
+                  {job.content_title && <strong>{job.content_title}</strong>}
+                </p>
+              )}
+              <p className="muted">
+                尝试次数：{job.attempt} · <time dateTime={job.updated_at}>{new Date(job.updated_at).toLocaleString("zh-CN")}</time>
+              </p>
+              {inRetryBackoff && (
+                <p className="form-note">
+                  下次自动重试：<time dateTime={job.run_after}>{new Date(job.run_after).toLocaleString("zh-CN")}</time>
+                </p>
+              )}
+              {(job.status === "failed" || inRetryBackoff) && job.last_error && (
+                <p className="error-message">
+                  <strong>{inRetryBackoff ? "上次失败原因：" : "失败原因："}</strong>
+                  <span>{job.last_error}</span>
+                </p>
+              )}
+              <div className="inline-actions">
+                {job.content_id && onSelectContent && (
+                  <button
+                    type="button"
+                    className="text-button"
+                    onClick={() => onSelectContent(job.content_id!)}
+                  >查看关联内容</button>
+                )}
+                {job.status === "failed" && (
+                  <button
+                    type="button"
+                    className="secondary-button"
+                    onClick={() => void retry(job)}
+                    disabled={retrying !== null}
+                  >{retrying === job.id ? "正在重新排队…" : "重试任务"}</button>
+                )}
+              </div>
+            </article>
+          );
+        })}
       </div>
       <p className="form-note">状态以后端返回为准，不显示估算进度。刷新页面不会取消任务；任务需要后台工作进程运行。</p>
     </section>

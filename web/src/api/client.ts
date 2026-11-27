@@ -1,5 +1,7 @@
 import type {
   ASRProvider,
+  BilibiliQRCode,
+  BilibiliQRStatus,
   Brief,
   ContentDetail,
   ContentFilters,
@@ -9,14 +11,21 @@ import type {
   JobStatus,
   PlatformAuthStatus,
   PlatformName,
+  SetupProbeResult,
+  SetupProbeTarget,
   SetupStatus,
   Source,
+  TopicSummary,
   ViewpointComparison,
+  ViewpointFeedItem,
+  ViewpointType,
   ViewpointUpdate,
   WechatImportResult,
   ZhihuAnswersImportResult,
   ZhihuImportedContent,
 } from "./types";
+import { appEvents } from "./events";
+import { apiUrl, backendHeaders, type BackendConnection } from "./runtime";
 
 const API_ROOT = "/api/v1";
 
@@ -27,12 +36,17 @@ export class ApiError extends Error {
   }
 }
 
-export async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const response = await fetch(`${API_ROOT}${path}`, {
+export async function apiRequest<T>(
+  path: string,
+  init: RequestInit = {},
+  connection?: BackendConnection,
+): Promise<T> {
+  const response = await fetch(`${apiUrl(API_ROOT, connection)}${path}`, {
     credentials: "same-origin",
     ...init,
     headers: {
       Accept: "application/json",
+      ...backendHeaders(connection),
       ...init.headers,
     },
   });
@@ -43,6 +57,9 @@ export async function apiRequest<T>(path: string, init: RequestInit = {}): Promi
       if (typeof error.detail === "string") message = error.detail;
     } catch {
       // The status-based message is sufficient for a non-JSON error response.
+    }
+    if (!connection && response.status === 401) {
+      appEvents.emit("unauthorized", { message });
     }
     throw new ApiError(message, response.status);
   }
@@ -77,8 +94,10 @@ function contentsPath(filters: ContentFilters): string {
 }
 
 export const apiClient = {
-  getHealth: () => apiRequest<import("./types").HealthResponse>("/health"),
+  getHealth: (connection?: BackendConnection) =>
+    apiRequest<import("./types").HealthResponse>("/health", {}, connection),
   getSetup: () => apiRequest<SetupStatus>("/setup"),
+  probeSetup: (target: SetupProbeTarget) => post<SetupProbeResult>("/setup/probe", { target }),
   listPlatformAuth: () => apiRequest<PlatformAuthStatus[]>("/auth/platforms"),
   startPlatformLogin: (platform: PlatformName) =>
     post<PlatformAuthStatus>(`/auth/platforms/${platform}/login`, {}),
@@ -86,6 +105,9 @@ export const apiClient = {
     post<PlatformAuthStatus>(`/auth/platforms/${platform}/login/complete`, {}),
   clearPlatformSession: (platform: PlatformName) =>
     apiRequest<PlatformAuthStatus>(`/auth/platforms/${platform}/session`, { method: "DELETE" }),
+  createBilibiliQRCode: () => post<BilibiliQRCode>("/auth/platforms/bilibili/qrcode", {}),
+  pollBilibiliQRCode: (loginId: string) =>
+    apiRequest<BilibiliQRStatus>(`/auth/platforms/bilibili/qrcode/${encodeURIComponent(loginId)}`),
   getSources: () => apiRequest<Source[]>("/sources"),
   listContents: (filters: ContentFilters = {}) => apiRequest<ContentPage>(contentsPath(filters)),
   getContent: (contentId: string) => apiRequest<ContentDetail>(`/contents/${encodeURIComponent(contentId)}`),
@@ -95,19 +117,44 @@ export const apiClient = {
   getJob: (jobId: string) => apiRequest<Job>(`/jobs/${encodeURIComponent(jobId)}`),
   getComparison: (viewpointId: string) =>
     apiRequest<ViewpointComparison | null>(`/viewpoints/${encodeURIComponent(viewpointId)}/comparison`),
+  listTopics: (limit?: number) =>
+    apiRequest<TopicSummary[]>(`/topics${limit ? `?limit=${limit}` : ""}`),
+  listViewpoints: (filters: {
+    topicKey?: string;
+    type?: ViewpointType;
+    sourceId?: string;
+    q?: string;
+    limit?: number;
+  } = {}) => {
+    const parameters = new URLSearchParams();
+    if (filters.topicKey) parameters.set("topic_key", filters.topicKey);
+    if (filters.type) parameters.set("type", filters.type);
+    if (filters.sourceId) parameters.set("source_id", filters.sourceId);
+    if (filters.q) parameters.set("q", filters.q);
+    if (filters.limit) parameters.set("limit", String(filters.limit));
+    const query = parameters.toString();
+    return apiRequest<ViewpointFeedItem[]>(`/viewpoints${query ? `?${query}` : ""}`);
+  },
   markRead: (contentId: string) =>
     post<{ id: string; read_at: string | null }>(`/contents/${encodeURIComponent(contentId)}/read`, {}),
-  updateViewpoint: (viewpointId: string, update: ViewpointUpdate) =>
-    apiRequest<import("./types").Viewpoint>(`/viewpoints/${encodeURIComponent(viewpointId)}`, {
+  updateViewpoint: async (viewpointId: string, update: ViewpointUpdate) => {
+    const updated = await apiRequest<import("./types").Viewpoint>(`/viewpoints/${encodeURIComponent(viewpointId)}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(update),
-    }),
+    });
+    appEvents.emit("brief-invalidated", { contentId: updated.content_id });
+    return updated;
+  },
   reanalyzeContent: (contentId: string, force: boolean) =>
     post<Pick<Job, "id" | "kind" | "status">>(`/contents/${encodeURIComponent(contentId)}/reanalyze`, { force }),
   retryJob: (jobId: string) => post<Job>(`/jobs/${encodeURIComponent(jobId)}/retry`, {}),
-  subscribeSource: (url: string, groupName: string) =>
-    post<{ source_id: string; subscription_id: string; discovery_job_id: string }>("/sources", { url, group_name: groupName }),
+  subscribeSource: (url: string, groupName: string, lookbackDays = 365) =>
+    post<{ source_id: string; subscription_id: string; discovery_job_id: string }>("/sources", {
+      url,
+      group_name: groupName,
+      lookback_days: lookbackDays,
+    }),
   updateSubscription: (subscriptionId: string, update: { alias?: string | null; group_name?: string; enabled?: boolean }) =>
     apiRequest<Source>(`/subscriptions/${encodeURIComponent(subscriptionId)}`, {
       method: "PATCH",

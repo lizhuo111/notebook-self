@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+from threading import Thread
+from unittest.mock import Mock
+
 import pytest
 from fastapi.testclient import TestClient
 
 from src.adapters.auth.platforms import PlatformAuthError, PlatformSessionStore
 from src.api.app import create_app
-from src.services.platform_auth import PlatformAuthService
+from src.services.platform_auth import LoginRun, PlatformAuthService
 
 
 def cookie(platform: str, name: str = "session", value: str = "synthetic-secret"):
@@ -78,6 +81,42 @@ def test_clear_session_removes_saved_cookies_and_browser_profile(tmp_path):
     assert result["state"] == "idle"
     assert store.cookie_jar("bilibili") is None
     assert not profile.exists()
+
+
+def test_session_status_reads_the_file_once(tmp_path, monkeypatch):
+    store = PlatformSessionStore(tmp_path)
+    store.save("zhihu", [cookie("zhihu")])
+    original_read = store._read
+    calls = []
+    monkeypatch.setattr(store, "_read", lambda platform: calls.append(platform) or original_read(platform))
+
+    status = store.status("zhihu")
+
+    assert status["session_saved"] is True
+    assert calls == ["zhihu"]
+
+
+def test_clear_session_does_not_hold_the_service_lock_while_waiting(tmp_path):
+    service = PlatformAuthService(PlatformSessionStore(tmp_path))
+    run = LoginRun()
+    run.done = Mock()
+    run.done.is_set.return_value = False
+    run.done.wait.side_effect = lambda timeout: service.status("bilibili") or True
+    service._runs["bilibili"] = run
+    errors = []
+
+    def clear():
+        try:
+            service.clear_session("bilibili")
+        except Exception as error:
+            errors.append(error)
+
+    worker = Thread(target=clear)
+    worker.start()
+    worker.join(timeout=1)
+
+    assert not worker.is_alive()
+    assert errors == []
 
 
 def test_platform_auth_api_never_returns_cookie_values(tmp_path):

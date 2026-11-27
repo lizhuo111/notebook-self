@@ -1,12 +1,19 @@
 from pathlib import Path
+import time
 
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse
 
 from src.adapters.auth.platforms import PlatformSessionStore
-from src.api.deps import get_current_principal
+from src.api.deps import get_current_principal, require_mobile_access
 from src.api.routes import briefs, contents, imports, jobs, platform_auth, setup, sources, videos, viewpoints, zhihu
 from src.bootstrap import ApplicationServices, build_services
+from src.config import get_settings
+from src.logging_config import get_logger
+
+api_logger = get_logger("api")
+from src.services.bilibili_qr import BilibiliQRService
 from src.services.briefs import BriefService
 from src.services.content_queries import ContentQueryService
 from src.services.imports import ImportService
@@ -29,9 +36,57 @@ def create_app(
     static_dir: Path | None = None,
 ) -> FastAPI:
     app = FastAPI(title="政经观点追踪", version="1.0.0")
+    runtime_settings = services.settings if services is not None else None
+    mobile_token_value = runtime_settings.mobile_access_token if runtime_settings is not None else get_settings().mobile_access_token
+    mobile_token = mobile_token_value.get_secret_value().strip() if mobile_token_value else ""
+    require_for_loopback = (
+        runtime_settings.public_access_token_required
+        if runtime_settings is not None
+        else get_settings().public_access_token_required
+    )
+    @app.middleware("http")
+    async def guard_mobile_access(request, call_next):
+        is_api = request.url.path.startswith("/api/")
+        started = time.perf_counter() if is_api else 0.0
+        if is_api and request.method != "OPTIONS":
+            try:
+                require_mobile_access(request, mobile_token, require_for_loopback=require_for_loopback)
+            except HTTPException as error:
+                api_logger.warning(
+                    "http.rejected method=%s path=%s status=%s",
+                    request.method,
+                    request.url.path,
+                    error.status_code,
+                )
+                return JSONResponse(status_code=error.status_code, content={"detail": error.detail})
+        response = await call_next(request)
+        if is_api and request.method != "OPTIONS":
+            elapsed_ms = round((time.perf_counter() - started) * 1000)
+            log = api_logger.warning if response.status_code >= 500 else api_logger.info
+            log(
+                "http.request method=%s path=%s status=%s elapsed_ms=%s",
+                request.method,
+                request.url.path,
+                response.status_code,
+                elapsed_ms,
+            )
+        return response
+
+    if mobile_token:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=["https://localhost", "capacitor://localhost", "http://localhost"],
+            allow_credentials=False,
+            allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+            allow_headers=["Accept", "Content-Type", "X-Notebook-Token"],
+        )
+
     app.state.runtime_health = services.health if services is not None else None
     app.state.setup_service = SetupService(services.settings if services is not None else None)
     app.state.platform_auth_service = PlatformAuthService(
+        PlatformSessionStore(services.settings.auth_dir) if services is not None else None
+    )
+    app.state.bilibili_qr_service = BilibiliQRService(
         PlatformSessionStore(services.settings.auth_dir) if services is not None else None
     )
     if services is not None:
@@ -58,7 +113,6 @@ def create_app(
     app.include_router(setup.router, prefix="/api/v1")
     app.include_router(platform_auth.router, prefix="/api/v1")
 
-    from fastapi.responses import JSONResponse
     from src.adapters.auth.platforms import PlatformAuthError
     from src.adapters.sources.base import SourceError
 

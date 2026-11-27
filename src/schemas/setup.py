@@ -73,3 +73,16 @@ class SetupStatus(BaseModel):
     asr: ASRSettingsStatus
     llm: RemoteSettingsStatus
     recommendations: list[SetupRecommendation]
+
+
+class SetupProbeRequest(BaseModel):
+    target: Literal["llm", "cloud_asr"]
+
+
+class SetupProbeResult(BaseModel):
+    target: Literal["llm", "cloud_asr"]
+    ok: bool
+    latency_ms: int
+    detail: str
+    model: str
+    base_url: str | None

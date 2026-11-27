@@ -78,4 +78,33 @@ describe("JobCenter", () => {
     });
     expect(apiClient.listJobs).toHaveBeenCalledTimes(2);
   });
+
+  it("shows linked content target, backoff error details, and navigates to associated content", async () => {
+    const user = userEvent.setup();
+    const onSelectContent = vi.fn();
+    vi.mocked(apiClient.listJobs).mockResolvedValue([
+      {
+        ...job,
+        kind: "analyze",
+        status: "queued",
+        attempt: 2,
+        content_id: "content-99",
+        content_title: "财政政策深度拆解",
+        source_name: "宏观观察站",
+        last_error: "LLM 临时超时",
+        last_failed_at: "2026-11-26T03:00:10Z",
+        run_after: "2026-11-26T03:05:10Z",
+      },
+    ]);
+
+    render(<JobCenter onSelectContent={onSelectContent} />);
+
+    expect(await screen.findByText("等待自动重试")).toBeInTheDocument();
+    expect(screen.getByText("财政政策深度拆解")).toBeInTheDocument();
+    expect(screen.getByText("宏观观察站")).toBeInTheDocument();
+    expect(screen.getByText("LLM 临时超时")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "查看关联内容" }));
+    expect(onSelectContent).toHaveBeenCalledWith("content-99");
+  });
 });

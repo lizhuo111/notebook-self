@@ -36,11 +36,20 @@ function evidenceChoices(content: ContentDetailData): Evidence[] {
 interface ContentDetailProps {
   contentId: string;
   selectedViewpointId?: string;
-  onRead?: () => void;
+  onRead?: (contentId: string, sourceId: string, readAt: string | null) => void;
+  onContentLoaded?: (content: ContentDetailData) => void;
   onJobCreated?: (jobId: string) => void;
+  onOpenJobs?: () => void;
 }
 
-export function ContentDetail({ contentId, selectedViewpointId, onRead, onJobCreated }: ContentDetailProps) {
+export function ContentDetail({
+  contentId,
+  selectedViewpointId,
+  onRead,
+  onContentLoaded,
+  onJobCreated,
+  onOpenJobs,
+}: ContentDetailProps) {
   const [content, setContent] = useState<ContentDetailData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -55,6 +64,7 @@ export function ContentDetail({ contentId, selectedViewpointId, onRead, onJobCre
 
   useEffect(() => {
     let active = true;
+    setContent((current) => (current?.id === contentId ? current : null));
     setLoading(true);
     setError(null);
     setReadError(null);
@@ -64,12 +74,20 @@ export function ContentDetail({ contentId, selectedViewpointId, onRead, onJobCre
     apiClient.getContent(contentId)
       .then(async (result) => {
         if (!active) return;
+        let nextContent = result;
         setContent(result);
-        try {
-          await apiClient.markRead(contentId);
-          if (active) onRead?.();
-        } catch {
-          if (active) setReadError("已读状态暂未更新，可稍后重新加载。");
+        onContentLoaded?.(result);
+        if (result.unread) {
+          try {
+            const marked = await apiClient.markRead(contentId);
+            if (active) {
+              nextContent = { ...result, unread: false, read_at: marked.read_at };
+              setContent(nextContent);
+              onRead?.(result.id, result.source_id, marked.read_at);
+            }
+          } catch {
+            if (active) setReadError("已读状态暂未更新，可稍后重新加载。");
+          }
         }
       })
       .catch((reason: unknown) => {
@@ -77,7 +95,7 @@ export function ContentDetail({ contentId, selectedViewpointId, onRead, onJobCre
       })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [contentId, revision, onRead]);
+  }, [contentId, revision, onRead, onContentLoaded]);
 
   useEffect(() => {
     if (!selectedViewpointId) return;
@@ -133,7 +151,14 @@ export function ContentDetail({ contentId, selectedViewpointId, onRead, onJobCre
           </div>
         </div>
       )}
-      {notice && <p className="success-message" role="status">{notice}</p>}
+      {notice && (
+        <div className="success-message" role="status">
+          <span>{notice}</span>
+          {onOpenJobs && (
+            <button type="button" className="text-button" onClick={onOpenJobs}>前往任务中心</button>
+          )}
+        </div>
+      )}
       <div className="detail-tabs" role="tablist" aria-label="内容研究视图">
         {([['viewpoints', '观点'], ['summary', '原文摘要'], ['source', '正文／转写']] as const).map(([value, label]) => (
           <button

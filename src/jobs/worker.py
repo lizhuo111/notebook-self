@@ -3,11 +3,15 @@ from __future__ import annotations
 from collections.abc import Callable
 from datetime import datetime
 from threading import Event, Thread
+import time
 from uuid import uuid4
 
 from src.db.base import utcnow
-from src.jobs.service import JobService
+from src.jobs.service import JobService, sanitize_error
 from src.jobs.types import JobHandler, JobLeaseError, UnknownJobKindError
+from src.logging_config import get_logger
+
+logger = get_logger("worker")
 
 
 class Worker:
@@ -47,6 +51,8 @@ class Worker:
 
         thread = Thread(target=heartbeat, name=f"heartbeat-{job.id}", daemon=True)
         thread.start()
+        started = time.perf_counter()
+        logger.info("job.started id=%s kind=%s attempt=%s worker=%s", job.id, job.kind, job.attempt, self.worker_id)
         try:
             try:
                 handler = handlers.get(job.kind)
@@ -59,7 +65,18 @@ class Worker:
             if heartbeat_errors:
                 raise heartbeat_errors[0]
             self.service.succeed(job.id, self.worker_id)
+            elapsed_ms = round((time.perf_counter() - started) * 1000)
+            logger.info("job.succeeded id=%s kind=%s elapsed_ms=%s", job.id, job.kind, elapsed_ms)
         except Exception as error:
+            elapsed_ms = round((time.perf_counter() - started) * 1000)
+            logger.warning(
+                "job.failed id=%s kind=%s attempt=%s elapsed_ms=%s error=%s",
+                job.id,
+                job.kind,
+                job.attempt,
+                elapsed_ms,
+                sanitize_error(error),
+            )
             try:
                 self.service.fail(job.id, self.worker_id, error, self.clock())
             except JobLeaseError:

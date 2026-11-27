@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 from threading import Event, Thread
 from typing import Callable
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import uvicorn
 from alembic import command
@@ -16,7 +16,10 @@ from src.config import Settings, get_settings
 from src.jobs.scheduler import Scheduler
 from src.jobs.types import JobHandler
 from src.jobs.worker import Worker
+from src.logging_config import configure_logging, get_logger
 from src.services.legacy_import import LegacyImporter
+
+logger = get_logger("runtime")
 
 
 def prepare_database(settings: Settings) -> None:
@@ -45,9 +48,13 @@ def run_worker_loop(
     try:
         while not stop_event.is_set():
             try:
-                if not worker.run_once(handlers, kinds=kinds, exclude_kinds=exclude_kinds):
+                did_work = worker.run_once(handlers, kinds=kinds, exclude_kinds=exclude_kinds)
+                if health is not None:
+                    health.record_success(name, clear_last_error=bool(did_work))
+                if not did_work:
                     stop_event.wait(0.25)
             except Exception as error:
+                logger.warning("worker.loop_error pool=%s error=%s", name, error)
                 if health is not None:
                     health.record_error(name, error)
                 stop_event.wait(retry_seconds)
@@ -72,8 +79,11 @@ def run_scheduler_loop(
         while not stop_event.is_set():
             try:
                 scheduler.enqueue_due(utcnow())
+                if health is not None:
+                    health.record_success("scheduler")
                 stop_event.wait(poll_seconds)
             except Exception as error:
+                logger.warning("scheduler.loop_error error=%s", error)
                 if health is not None:
                     health.record_error("scheduler", error)
                 stop_event.wait(retry_seconds)
@@ -82,20 +92,53 @@ def run_scheduler_loop(
             health.stop("scheduler")
 
 
+INTERACTIVE_JOB_KINDS = ("brief", "analyze")
+
+
+def _worker_for_pool(services: ApplicationServices, pool_name: str) -> Worker:
+    return Worker(
+        services.job_service,
+        worker_id=f"{pool_name}-{uuid4().hex[:12]}",
+        clock=services.worker.clock,
+        heartbeat_interval=services.worker.heartbeat_interval,
+    )
+
+
 def build_worker_threads(services: ApplicationServices, stop_event: Event, worker_runner: Callable) -> list[Thread]:
-    threads = [Thread(
-        target=worker_runner,
-        args=(services.worker, services.handlers, stop_event),
-        kwargs={"exclude_kinds": {"transcribe"}, "health": services.health, "name": "general"},
-        name="insights-general",
-    )]
-    count = services.settings.cloud_asr_concurrency if services.settings.asr_provider != "local" else 1
+    threads = [
+        Thread(
+            target=worker_runner,
+            args=(_worker_for_pool(services, "interactive"), services.handlers, stop_event),
+            kwargs={
+                "kinds": list(INTERACTIVE_JOB_KINDS),
+                "health": services.health,
+                "name": "interactive",
+            },
+            name="insights-interactive",
+        ),
+        Thread(
+            target=worker_runner,
+            args=(_worker_for_pool(services, "general"), services.handlers, stop_event),
+            kwargs={
+                "exclude_kinds": {"transcribe", *INTERACTIVE_JOB_KINDS},
+                "health": services.health,
+                "name": "general",
+            },
+            name="insights-general",
+        ),
+    ]
+    count = (
+        services.settings.cloud_asr_concurrency
+        if services.settings.asr_provider != "local"
+        else services.settings.local_asr_concurrency
+    )
     for index in range(count):
+        pool_name = f"transcribe-{index + 1}"
         threads.append(Thread(
             target=worker_runner,
-            args=(services.worker, services.handlers, stop_event),
-            kwargs={"kinds": ["transcribe"], "health": services.health, "name": f"transcribe-{index + 1}"},
-            name=f"insights-transcribe-{index + 1}",
+            args=(_worker_for_pool(services, pool_name), services.handlers, stop_event),
+            kwargs={"kinds": ["transcribe"], "health": services.health, "name": pool_name},
+            name=f"insights-{pool_name}",
         ))
     return threads
 
@@ -113,6 +156,7 @@ def start_application(
     scheduler_runner: Callable = run_scheduler_loop,
 ) -> None:
     settings = settings or get_settings()
+    configure_logging(settings.data_dir / "logs")
     prepare_database(settings)
     services = build_services(settings=settings)
     stop_event = Event()
@@ -172,7 +216,7 @@ def sync_command(settings: Settings, subscription_id: UUID | None) -> None:
             jobs = [
                 services.source_service.sync_subscription(principal, source.subscription_id)
                 for source in services.source_service.list_sources(principal)
-                if source.enabled
+                if source.enabled and source.syncable and source.subscription_id is not None
             ]
         drain_jobs(services)
         print(json.dumps({

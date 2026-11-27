@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import mimetypes
 from tempfile import TemporaryDirectory
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session, sessionmaker
@@ -11,7 +11,7 @@ from src.adapters.sources.registry import SourceRegistry, default_registry
 from src.adapters.storage.base import MediaStore
 from src.adapters.storage.local import LocalMediaStore
 from src.config import get_settings
-from src.db.models import Content, LibraryItem, MediaAsset, Source, User
+from src.db.models import Content, Job, LibraryItem, MediaAsset, Source, User
 from src.db.session import SessionLocal
 from src.jobs.service import JobService
 from src.schemas.auth import Principal
@@ -84,10 +84,25 @@ class MediaService:
                     asset.sha256 = stored.sha256
                     asset.size_bytes = stored.size_bytes
                     session.commit()
+        transcribe_key = f"transcribe:{content.id}"
+        if asr_provider is not None:
+            with self.session_factory() as session:
+                existing_transcribe = session.scalar(
+                    select(Job).where(
+                        Job.user_id == user.id,
+                        Job.idempotency_key == transcribe_key,
+                    )
+                )
+            if (
+                existing_transcribe is not None
+                and existing_transcribe.status not in {"queued", "running"}
+                and existing_transcribe.payload.get("asr_provider") != asr_provider
+            ):
+                transcribe_key = f"transcribe:{content.id}:{asr_provider}:{uuid4().hex}"
         self.job_service.enqueue(
             Principal(user_id=user.id, display_name=user.display_name),
             "transcribe",
-            f"transcribe:{content.id}",
+            transcribe_key,
             content_id=content.id,
             payload={"asr_provider": asr_provider} if asr_provider is not None else None,
         )

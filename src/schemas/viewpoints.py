@@ -70,3 +70,22 @@ class ViewpointView(BaseModel):
 class ViewpointComparison(BaseModel):
     current: ViewpointView
     previous: ViewpointView
+
+
+class TopicSummary(BaseModel):
+    topic_key: str
+    topic_label: str
+    viewpoint_count: int
+    interpretation_count: int
+    prediction_count: int
+    source_count: int
+    latest_published_at: datetime | None
+
+
+class ViewpointFeedItem(ViewpointView):
+    source_id: UUID
+    source_name: str
+    platform: str
+    content_title: str
+    published_at: datetime | None
+    canonical_url: str

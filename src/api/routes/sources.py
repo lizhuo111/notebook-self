@@ -23,7 +23,12 @@ def subscribe(
     service: SourceService = Depends(get_source_service),
 ):
     try:
-        subscription, job = service.subscribe_with_job(principal, payload.url, payload.group_name)
+        subscription, job = service.subscribe_with_job(
+            principal,
+            payload.url,
+            payload.group_name,
+            lookback_days=payload.lookback_days,
+        )
         return {
             "subscription_id": subscription.id,
             "source_id": subscription.source_id,
@@ -76,3 +81,5 @@ def sync_subscription(
         return {"id": job.id, "kind": job.kind, "status": job.status}
     except SourceNotFoundError as error:
         raise HTTPException(status_code=404, detail="订阅不存在") from error
+    except UnsupportedSourceError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error

@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 class SourceSubscribeRequest(BaseModel):
     url: str = Field(min_length=1)
     group_name: str = "默认"
+    lookback_days: Literal[7, 30, 90, 365] = 365
 
 
 class SubscriptionPatch(BaseModel):
@@ -31,7 +32,7 @@ class ZhihuAnswersImportRequest(BaseModel):
         default=20,
         ge=1,
         le=100,
-        description="本次最多处理的回答数量；不影响订阅发现的 365 天时间边界",
+        description="本次最多处理的回答数量；不影响订阅发现的时间边界（默认 365 天）",
     )
 
 
@@ -41,7 +42,7 @@ class ManualSyncRequest(BaseModel):
 
 class SourceView(BaseModel):
     source_id: UUID
-    subscription_id: UUID
+    subscription_id: UUID | None
     platform: str
     name: str
     alias: str | None
@@ -51,3 +52,5 @@ class SourceView(BaseModel):
     unread_count: int
     last_error: str | None
     last_synced_at: datetime | None
+    subscribed: bool = True
+    syncable: bool = True

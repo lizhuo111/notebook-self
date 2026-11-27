@@ -51,6 +51,9 @@ def test_get_missing_does_not_call_llm_and_refresh_enqueues_job(brief_client):
     assert missing.status_code == 200
     assert missing.json()["status"] == "missing"
     assert missing.json()["brief_date"] == "2026-11-26"
+    assert missing.json()["content_count"] == 1
+    assert missing.json()["prediction_count"] == 1
+    assert missing.json()["timezone"] == "Asia/Shanghai"
     assert provider.calls == 0
     assert refreshed.status_code == 202, refreshed.text
     assert refreshed.json()["kind"] == "brief"
@@ -72,6 +75,8 @@ def test_get_returns_ready_and_stale_without_regenerating(brief_client):
 
     assert ready.json()["status"] == "ready"
     assert ready.json()["highlights"][0]["content_id"] is not None
+    content_id = ready.json()["highlights"][0]["content_id"]
+    assert ready.json()["source_names"][content_id] == "宏观观察站"
     assert stale.json()["status"] == "stale"
     assert stale.json()["is_stale"] is True
     assert provider.calls == 1

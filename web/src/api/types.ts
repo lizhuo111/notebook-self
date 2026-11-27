@@ -1,6 +1,6 @@
 export interface Source {
   source_id: string;
-  subscription_id: string;
+  subscription_id: string | null;
   platform: string;
   name: string;
   alias: string | null;
@@ -10,6 +10,8 @@ export interface Source {
   unread_count: number;
   last_error: string | null;
   last_synced_at: string | null;
+  subscribed?: boolean;
+  syncable?: boolean;
 }
 
 export interface Evidence {
@@ -124,13 +126,19 @@ export interface Brief {
   prediction_count: number;
   is_stale: boolean;
   generated_at: string | null;
+  timezone?: string | null;
+  source_names?: Record<string, string>;
 }
 
 export interface HealthResponse {
   status: string;
   workers: Record<string, {
     running: boolean;
+    healthy?: boolean;
     last_error: string | null;
+    consecutive_failures?: number;
+    last_ok_at?: string | null;
+    last_error_at?: string | null;
   }>;
 }
 
@@ -202,6 +210,17 @@ export interface SetupStatus {
   recommendations: SetupRecommendation[];
 }
 
+export type SetupProbeTarget = "llm" | "cloud_asr";
+
+export interface SetupProbeResult {
+  target: SetupProbeTarget;
+  ok: boolean;
+  latency_ms: number;
+  detail: string;
+  model: string;
+  base_url: string | null;
+}
+
 export type PlatformName = "bilibili" | "youtube" | "zhihu";
 export type PlatformLoginState = "idle" | "opening" | "waiting_for_login" | "saving" | "saved" | "error";
 
@@ -213,6 +232,18 @@ export interface PlatformAuthStatus {
   cookie_count: number;
   saved_at: string | null;
   error: string | null;
+}
+
+export interface BilibiliQRCode {
+  id: string;
+  qr_code: string;
+  expires_at: number;
+}
+
+export interface BilibiliQRStatus {
+  status: "pending" | "scanned" | "connected" | "expired" | "error";
+  message: string;
+  session?: PlatformAuthStatus;
 }
 
 export type JobStatus = "queued" | "running" | "failed" | "succeeded";
@@ -230,6 +261,8 @@ export interface Job {
   last_failed_at: string | null;
   created_at: string;
   updated_at: string;
+  content_title?: string | null;
+  source_name?: string | null;
 }
 
 export interface ImportedContent {
@@ -270,6 +303,25 @@ export interface WechatImportResult {
 export interface ViewpointComparison {
   current: Viewpoint;
   previous: Viewpoint;
+}
+
+export interface TopicSummary {
+  topic_key: string;
+  topic_label: string;
+  viewpoint_count: number;
+  interpretation_count: number;
+  prediction_count: number;
+  source_count: number;
+  latest_published_at: string | null;
+}
+
+export interface ViewpointFeedItem extends Viewpoint {
+  source_id: string;
+  source_name: string;
+  platform: string;
+  content_title: string;
+  published_at: string | null;
+  canonical_url: string;
 }
 
 export type ViewpointUpdate = Pick<Viewpoint,

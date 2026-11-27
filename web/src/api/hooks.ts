@@ -29,5 +29,11 @@ export function useSources() {
     return () => controller.abort();
   }, [revision]);
 
-  return { sources, loading, error, reload };
+  const decrementUnread = useCallback((sourceId: string) => {
+    setSources((current) => current.map((item) => item.source_id === sourceId
+      ? { ...item, unread_count: Math.max(0, item.unread_count - 1) }
+      : item));
+  }, []);
+
+  return { sources, loading, error, reload, decrementUnread };
 }

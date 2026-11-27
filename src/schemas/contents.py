@@ -103,3 +103,5 @@ class JobView(BaseModel):
     last_failed_at: datetime | None
     created_at: datetime
     updated_at: datetime
+    content_title: str | None = None
+    source_name: str | None = None

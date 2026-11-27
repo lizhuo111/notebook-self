@@ -221,6 +221,40 @@ def test_local_funasr_lock_is_shared_between_provider_instances(tmp_path):
     assert maximum_active == 1
 
 
+def test_ffmpeg_audio_extractor_converts_without_powershell(tmp_path):
+    from src.adapters.media.ffmpeg import FFmpegAudioExtractor, find_ffmpeg
+
+    ffmpeg_bin = tmp_path / "tools" / "ffmpeg" / "ffmpeg.exe"
+    ffmpeg_bin.parent.mkdir(parents=True)
+    ffmpeg_bin.write_bytes(b"fake-ffmpeg")
+    assert find_ffmpeg(tmp_path, command_finder=lambda _: None) == ffmpeg_bin.resolve()
+
+    audio = tmp_path / "audio.m4a"
+    audio.write_bytes(b"compressed audio")
+    output = tmp_path / "converted.wav"
+    commands = []
+
+    def runner(command, **kwargs):
+        commands.append(command)
+        with wave.open(str(output), "wb") as wav:
+            wav.setnchannels(1)
+            wav.setsampwidth(2)
+            wav.setframerate(16000)
+            wav.writeframes(b"\x00\x00" * 160)
+        return SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
+
+    extractor = FFmpegAudioExtractor(tmp_path, runner=runner, command_finder=lambda _: None)
+    result = extractor.extract(audio, output)
+
+    assert result == output
+    assert commands[0][0] == str(ffmpeg_bin.resolve())
+    assert "-ar" in commands[0] and "16000" in commands[0]
+    assert "-ac" in commands[0] and "1" in commands[0]
+    # Already-valid 16kHz mono PCM WAV passes through without invoking FFmpeg again.
+    assert extractor.extract(output, tmp_path / "second.wav") == output
+    assert len(commands) == 1
+
+
 def test_file_lock_excludes_another_process(tmp_path):
     import subprocess
     import sys

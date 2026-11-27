@@ -44,6 +44,18 @@ class PlatformSessionStore:
     def __init__(self, root: Path):
         self.root = Path(root)
 
+    def _allowed_cookies(self, platform: str, cookies: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        spec = platform_spec(platform)
+        return [
+            dict(cookie)
+            for cookie in cookies
+            if isinstance(cookie, dict)
+            and isinstance(cookie.get("name"), str)
+            and isinstance(cookie.get("value"), str)
+            and isinstance(cookie.get("domain"), str)
+            and _domain_matches(cookie["domain"], spec.cookie_domain)
+        ]
+
     def _path(self, platform: str) -> Path:
         platform_spec(platform)
         return self.root / "sessions" / f"{platform}.json"
@@ -66,14 +78,7 @@ class PlatformSessionStore:
 
     def save(self, platform: str, cookies: list[dict[str, Any]]) -> datetime:
         spec = platform_spec(platform)
-        allowed = [
-            dict(cookie)
-            for cookie in cookies
-            if isinstance(cookie.get("name"), str)
-            and isinstance(cookie.get("value"), str)
-            and isinstance(cookie.get("domain"), str)
-            and _domain_matches(cookie["domain"], spec.cookie_domain)
-        ]
+        allowed = self._allowed_cookies(platform, cookies)
         if not allowed:
             raise PlatformAuthError(f"尚未检测到{spec.label}登录信息，请在登录窗口完成登录后再保存")
         saved_at = datetime.now(UTC)
@@ -100,18 +105,13 @@ class PlatformSessionStore:
         return saved_at
 
     def cookies(self, platform: str) -> list[dict[str, Any]]:
-        spec = platform_spec(platform)
-        cookies = self._read(platform).get("cookies", [])
-        return [
-            dict(cookie)
-            for cookie in cookies
-            if isinstance(cookie, dict)
-            and isinstance(cookie.get("domain"), str)
-            and _domain_matches(cookie["domain"], spec.cookie_domain)
-        ]
+        return self._allowed_cookies(platform, self._read(platform).get("cookies", []))
 
     def cookie_jar(self, platform: str) -> CookieJar | None:
-        cookies = self.cookies(platform)
+        return self._cookie_jar(self.cookies(platform))
+
+    @staticmethod
+    def _cookie_jar(cookies: list[dict[str, Any]]) -> CookieJar | None:
         if not cookies:
             return None
         jar = CookieJar()
@@ -144,9 +144,10 @@ class PlatformSessionStore:
 
     def status(self, platform: str) -> dict[str, Any]:
         spec = platform_spec(platform)
-        cookie_jar = self.cookie_jar(platform)
+        data = self._read(platform)
+        cookie_jar = self._cookie_jar(self._allowed_cookies(platform, data.get("cookies", [])))
         cookie_count = len(cookie_jar) if cookie_jar is not None else 0
-        saved_at = self._read(platform).get("saved_at") if cookie_count else None
+        saved_at = data.get("saved_at") if cookie_count else None
         return {
             "platform": platform,
             "label": spec.label,

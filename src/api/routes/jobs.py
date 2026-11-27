@@ -22,7 +22,7 @@ def list_jobs(
     principal: Principal = Depends(get_current_principal),
     service: ContentQueryService = Depends(get_content_query_service),
 ):
-    return service.list_jobs(principal, status=status_filter, limit=limit)
+    return service.list_job_views(principal, status=status_filter, limit=limit)
 
 
 @router.get("/jobs/{job_id}", response_model=JobView)
@@ -31,7 +31,7 @@ def get_job(
     principal: Principal = Depends(get_current_principal),
     service: ContentQueryService = Depends(get_content_query_service),
 ):
-    job = service.get_job(principal, job_id)
+    job = service.get_job_view(principal, job_id)
     if job is None:
         raise HTTPException(status_code=404, detail="任务不存在")
     return job

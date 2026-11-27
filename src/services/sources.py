@@ -3,7 +3,7 @@ from __future__ import annotations
 import hashlib
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, sessionmaker
@@ -79,11 +79,26 @@ class SourceService:
             source.avatar_url = profile.avatar_url
         return source
 
-    def subscribe(self, principal: Principal, url: str, group_name: str = "默认") -> Subscription:
-        subscription, _ = self.subscribe_with_job(principal, url, group_name)
+    def subscribe(
+        self,
+        principal: Principal,
+        url: str,
+        group_name: str = "默认",
+        lookback_days: int = 365,
+    ) -> Subscription:
+        subscription, _ = self.subscribe_with_job(principal, url, group_name, lookback_days=lookback_days)
         return subscription
 
-    def subscribe_with_job(self, principal: Principal, url: str, group_name: str = "默认") -> tuple[Subscription, Job]:
+    def subscribe_with_job(
+        self,
+        principal: Principal,
+        url: str,
+        group_name: str = "默认",
+        *,
+        lookback_days: int = 365,
+    ) -> tuple[Subscription, Job]:
+        if lookback_days not in {7, 30, 90, 365}:
+            raise ValueError("回溯范围只能是 7、30、90 或 365 天")
         adapter = self.registry.for_url(url)
         profile = adapter.profile(url)
         with self.session_factory() as session:
@@ -103,16 +118,49 @@ class SourceService:
                     subscribed_at=utcnow(),
                 )
                 session.add(subscription)
+                cursor_state = {"lookback_days": lookback_days}
             else:
                 subscription.group_name = group_name
+                subscription.enabled = True
+                cursor_state = dict(subscription.sync_cursor or {})
+                previous_lookback = int(cursor_state.get("lookback_days") or 365)
+                cursor_state["lookback_days"] = lookback_days
+                if lookback_days > previous_lookback:
+                    cursor_state["last_published_at"] = None
+                    cursor_state["next_cursor"] = None
+            subscription.sync_cursor = cursor_state
             session.commit()
-        job = self.job_service.enqueue(
-            principal,
-            "discover",
-            f"discover:{subscription.id}:initial" if created else f"manual-discover:{subscription.id}:resubscribe",
-            subscription_id=subscription.id,
-            payload={"initial": created},
-        )
+        if created:
+            job = self.job_service.enqueue(
+                principal,
+                "discover",
+                f"discover:{subscription.id}:initial",
+                subscription_id=subscription.id,
+                payload={"initial": True},
+            )
+        else:
+            with self.session_factory() as session:
+                active_job = session.scalar(
+                    select(Job)
+                    .where(
+                        Job.user_id == principal.user_id,
+                        Job.subscription_id == subscription.id,
+                        Job.kind == "discover",
+                        Job.status.in_(["queued", "running"]),
+                    )
+                    .order_by(Job.created_at.desc())
+                    .limit(1)
+                )
+            if active_job is not None:
+                job = active_job
+            else:
+                job = self.job_service.enqueue(
+                    principal,
+                    "discover",
+                    f"manual-discover:{subscription.id}:resubscribe:{uuid4().hex}",
+                    subscription_id=subscription.id,
+                    payload={"initial": False},
+                )
         return subscription, job
 
     def _profile_for_item(self, adapter: SourceAdapter, item: DiscoveryItem) -> SourceProfile:
@@ -213,12 +261,44 @@ class SourceService:
         job = None
         if content.availability == "available":
             kind = "analyze" if content.content_type == "article" else "download"
+            idempotency_key = f"{kind}:{content.id}"
+            payload = {"asr_provider": asr_provider} if kind == "download" and asr_provider is not None else None
+            if kind == "download" and asr_provider is not None:
+                with self.session_factory() as session:
+                    active_download = session.scalar(
+                        select(Job)
+                        .where(
+                            Job.user_id == principal.user_id,
+                            Job.content_id == content.id,
+                            Job.kind == "download",
+                            Job.status.in_(["queued", "running"]),
+                        )
+                        .order_by(Job.created_at.desc())
+                        .limit(1)
+                    )
+                    existing_default = session.scalar(
+                        select(Job).where(
+                            Job.user_id == principal.user_id,
+                            Job.idempotency_key == idempotency_key,
+                        )
+                    )
+                if active_download is not None:
+                    if active_download.payload.get("asr_provider") != asr_provider:
+                        with self.session_factory() as session:
+                            tracked = session.get(Job, active_download.id)
+                            if tracked is not None and tracked.status in {"queued", "running"}:
+                                tracked.payload = {**(tracked.payload or {}), "asr_provider": asr_provider}
+                                session.commit()
+                                active_download = tracked
+                    return content, active_download
+                if existing_default is not None and existing_default.payload.get("asr_provider") != asr_provider:
+                    idempotency_key = f"download:{content.id}:{asr_provider}:{uuid4().hex}"
             job = self.job_service.enqueue(
                 principal,
                 kind,
-                f"{kind}:{content.id}",
+                idempotency_key,
                 content_id=content.id,
-                payload={"asr_provider": asr_provider} if kind == "download" and asr_provider is not None else None,
+                payload=payload,
             )
         return content, job
 
@@ -296,7 +376,8 @@ class SourceService:
                 if sync_state.get("last_published_at")
                 else None
             )
-            since = subscription.subscribed_at - timedelta(days=365)
+            lookback_days = sync_state.get("lookback_days", 365)
+            since = subscription.subscribed_at - timedelta(days=lookback_days)
             if last_published_at is not None:
                 since = max(since, last_published_at)
             cursor = sync_state.get("next_cursor")
@@ -304,6 +385,8 @@ class SourceService:
         result = DiscoveryResult()
         seen_cursors = set()
         latest_published_at = last_published_at
+        earliest_retryable_at: datetime | None = None
+        retry_window_floor = now - timedelta(days=min(lookback_days, 7))
         try:
             while True:
                 page = adapter.discover(source, since, cursor=cursor)
@@ -312,7 +395,7 @@ class SourceService:
                         continue
                     if item.published_at is None and item.availability == "available":
                         item.availability = "unknown_date"
-                        item.availability_reason = "缺少精确发布时间，不能安全应用 365 天边界"
+                        item.availability_reason = f"缺少精确发布时间，不能安全应用 {lookback_days} 天边界"
                     content, job = self._store_item(principal, adapter, source, item, now)
                     if job is not None:
                         result.processable.append(content)
@@ -325,6 +408,16 @@ class SourceService:
                             )
                     else:
                         result.unavailable[item.external_id] = item.availability
+                        is_retryable_state = item.availability == "live" or item.metadata.get("detail_error") is True
+                        if (
+                            is_retryable_state
+                            and item.published_at is not None
+                            and retry_window_floor <= item.published_at <= now
+                        ):
+                            earliest_retryable_at = min(
+                                (value for value in (earliest_retryable_at, item.published_at) if value is not None),
+                                default=None,
+                            )
                 next_cursor = page.next_cursor
                 if next_cursor is None or next_cursor == cursor or next_cursor in seen_cursors:
                     cursor = next_cursor
@@ -337,34 +430,54 @@ class SourceService:
                 subscription.last_error = sanitize_error(error)
                 session.commit()
             raise
+        effective_last_published_at = latest_published_at
+        if effective_last_published_at is not None and earliest_retryable_at is not None:
+            effective_last_published_at = min(effective_last_published_at, earliest_retryable_at)
         with self.session_factory() as session:
             subscription = session.get(Subscription, subscription_id)
             subscription.sync_cursor = {
                 "next_cursor": cursor,
-                "last_published_at": latest_published_at.isoformat() if latest_published_at else None,
+                "last_published_at": effective_last_published_at.isoformat() if effective_last_published_at else None,
+                "lookback_days": lookback_days,
             }
             subscription.last_synced_at = now
             subscription.last_error = None
             session.commit()
         return result
 
-    def _view(self, session: Session, subscription: Subscription, source: Source) -> SourceView:
+    def _is_syncable_platform(self, platform: str) -> bool:
+        try:
+            self.registry.for_platform(platform)
+            return True
+        except UnsupportedSourceError:
+            return False
+
+    @staticmethod
+    def _unread_count(session: Session, user_id: UUID, source_id: UUID) -> int:
         unread_count = session.scalar(
             select(func.count(LibraryItem.id))
             .join(Content, Content.id == LibraryItem.content_id)
             .where(
-                LibraryItem.user_id == subscription.user_id,
+                LibraryItem.user_id == user_id,
                 LibraryItem.read_at.is_(None),
-                Content.source_id == source.id,
-                or_(Content.visibility == "public", Content.owner_user_id == subscription.user_id),
+                Content.source_id == source_id,
+                or_(Content.visibility == "public", Content.owner_user_id == user_id),
             )
         )
-        failed_job = session.scalar(
+        return unread_count or 0
+
+    def _view(self, session: Session, subscription: Subscription, source: Source) -> SourceView:
+        unread_count = self._unread_count(session, subscription.user_id, source.id)
+        failed_job_query = (
             select(Job)
             .where(Job.subscription_id == subscription.id, Job.status == "failed")
-            .order_by(Job.created_at.desc())
+            .order_by(Job.updated_at.desc(), Job.created_at.desc())
             .limit(1)
         )
+        if subscription.last_synced_at is not None:
+            failed_job_query = failed_job_query.where(Job.updated_at > subscription.last_synced_at)
+        failed_job = session.scalar(failed_job_query)
+        last_error = subscription.last_error or (failed_job.last_error if failed_job else None)
         return SourceView(
             source_id=source.id,
             subscription_id=subscription.id,
@@ -374,9 +487,28 @@ class SourceService:
             group_name=subscription.group_name,
             enabled=subscription.enabled,
             canonical_url=source.canonical_url,
-            unread_count=unread_count or 0,
-            last_error=failed_job.last_error if failed_job else subscription.last_error,
+            unread_count=unread_count,
+            last_error=last_error,
             last_synced_at=subscription.last_synced_at,
+            subscribed=True,
+            syncable=self._is_syncable_platform(source.platform),
+        )
+
+    def _imported_source_view(self, session: Session, principal: Principal, source: Source) -> SourceView:
+        return SourceView(
+            source_id=source.id,
+            subscription_id=None,
+            platform=source.platform,
+            name=source.name,
+            alias=None,
+            group_name="导入来源",
+            enabled=False,
+            canonical_url=source.canonical_url,
+            unread_count=self._unread_count(session, principal.user_id, source.id),
+            last_error=None,
+            last_synced_at=None,
+            subscribed=False,
+            syncable=False,
         )
 
     def list_sources(self, principal: Principal) -> list[SourceView]:
@@ -387,7 +519,25 @@ class SourceService:
                 .where(Subscription.user_id == principal.user_id)
                 .order_by(Subscription.group_name, Source.name)
             ).all()
-            return [self._view(session, subscription, source) for subscription, source in rows]
+            views = [self._view(session, subscription, source) for subscription, source in rows]
+            subscribed_ids = {source.id for _, source in rows}
+            imported_query = (
+                select(Source)
+                .join(Content, Content.source_id == Source.id)
+                .join(LibraryItem, LibraryItem.content_id == Content.id)
+                .where(
+                    LibraryItem.user_id == principal.user_id,
+                    or_(Content.visibility == "public", Content.owner_user_id == principal.user_id),
+                    or_(Source.visibility == "public", Source.owner_user_id == principal.user_id),
+                )
+                .distinct()
+                .order_by(Source.name)
+            )
+            if subscribed_ids:
+                imported_query = imported_query.where(Source.id.not_in(subscribed_ids))
+            imported_sources = session.scalars(imported_query).all()
+            views.extend(self._imported_source_view(session, principal, source) for source in imported_sources)
+            return views
 
     def update_subscription(
         self,
@@ -427,13 +577,18 @@ class SourceService:
         request_id: str | None = None,
     ) -> Job:
         with self.session_factory() as session:
-            exists = session.scalar(
-                select(Subscription.id).where(
+            row = session.execute(
+                select(Subscription.id, Source.platform)
+                .join(Source, Source.id == Subscription.source_id)
+                .where(
                     Subscription.id == subscription_id,
                     Subscription.user_id == principal.user_id,
                 )
-            )
-        if not exists:
+            ).one_or_none()
+        if row is None:
             raise SourceNotFoundError("订阅不存在")
+        _, platform = row
+        if not self._is_syncable_platform(platform):
+            raise UnsupportedSourceError(f"来源平台 {platform} 不支持自动同步")
         scheduler = Scheduler(self.session_factory, job_service=self.job_service)
         return scheduler.enqueue_manual(subscription_id, utcnow(), request_id=request_id)

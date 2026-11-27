@@ -295,3 +295,103 @@ def test_setup_refreshes_filesystem_diagnostics_on_each_request(tmp_path):
     assert before["asr"]["local"]["ready"] is False
     assert after["asr"]["local"]["ready"] is True
     assert after["status"] == "ready"
+
+
+def test_setup_probe_validates_llm_and_cloud_asr_without_leaking_secrets(tmp_path):
+    from types import SimpleNamespace
+
+    import httpx
+
+    secret = "sk-probe-secret-value"
+    settings = Settings(
+        _env_file=None,
+        llm_api_key=secret,
+        llm_base_url="https://llm.example.test/v1",
+        llm_model="test-llm",
+        asr_api_key=secret,
+        asr_base_url="https://asr.example.test/v1",
+        asr_model="whisper-1",
+    )
+
+    class FakeLLMClient:
+        def __init__(self):
+            self.chat = SimpleNamespace(
+                completions=SimpleNamespace(
+                    create=lambda **_: SimpleNamespace(
+                        choices=[SimpleNamespace(message=SimpleNamespace(content='{"ok": true}'))]
+                    )
+                )
+            )
+
+    def fake_http_client(**kwargs):
+        return httpx.Client(
+            transport=httpx.MockTransport(
+                lambda request: httpx.Response(200, json={"data": []})
+                if request.headers.get("Authorization") == f"Bearer {secret}"
+                else httpx.Response(401)
+            )
+        )
+
+    client = make_client(
+        SetupService(
+            settings,
+            client_factory=lambda **_: FakeLLMClient(),
+            http_client_factory=fake_http_client,
+        )
+    )
+
+    llm_probe = client.post("/api/v1/setup/probe", json={"target": "llm"})
+    assert llm_probe.status_code == 200, llm_probe.text
+    assert llm_probe.json()["ok"] is True
+    assert secret not in llm_probe.text
+
+    asr_probe = client.post("/api/v1/setup/probe", json={"target": "cloud_asr"})
+    assert asr_probe.status_code == 200, asr_probe.text
+    assert asr_probe.json()["ok"] is True
+    assert secret not in asr_probe.text
+
+
+def test_setup_probe_redacts_secrets_in_provider_errors(tmp_path):
+    secret = "sk-error-secret-value"
+    settings = Settings(
+        _env_file=None,
+        llm_api_key=secret,
+        llm_base_url="https://llm.example.test/v1",
+        llm_model="test-llm",
+    )
+
+    def failing_factory(**_):
+        raise RuntimeError(f"request failed with api_key={secret}")
+
+    client = make_client(SetupService(settings, client_factory=failing_factory))
+    response = client.post("/api/v1/setup/probe", json={"target": "llm"})
+
+    assert response.status_code == 200
+    assert response.json()["ok"] is False
+    assert secret not in response.text
+    assert "[redacted]" in response.json()["detail"]
+
+
+def test_setup_discovers_ffmpeg_in_project_tools_directory(tmp_path, monkeypatch):
+    monkeypatch.delenv("FFMPEG_PATH", raising=False)
+    monkeypatch.delenv("FFMPEG_BIN", raising=False)
+    root = tmp_path / "asr"
+    powershell = tmp_path / "powershell.exe"
+    make_local_runtime(root, powershell)
+    ffmpeg_bin = tmp_path / "tools" / "ffmpeg" / "ffmpeg.exe"
+    ffmpeg_bin.parent.mkdir(parents=True)
+    ffmpeg_bin.write_bytes(b"fake-ffmpeg-binary")
+
+    client = make_client(
+        SetupService(
+            Settings(_env_file=None, funasr_root=root, openai_api_key="configured"),
+            command_finder=lambda name: str(powershell) if name == "powershell" else None,
+        )
+    )
+
+    payload = client.get("/api/v1/setup").json()
+    ffmpeg_status = payload["asr"]["local"]["audio_converter"]["ffmpeg"]
+    assert ffmpeg_status["available"] is True
+    assert Path(ffmpeg_status["path"]).resolve() == ffmpeg_bin.resolve()
+
+

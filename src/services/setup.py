@@ -2,12 +2,17 @@ from __future__ import annotations
 
 import os
 import shutil
+import time
 from pathlib import Path
 from typing import Callable
 from urllib.parse import urlsplit, urlunsplit
 
-from src.adapters.llm.client import is_official_openai_base_url
+import httpx
+
+from src.adapters.llm.client import create_openai_compatible_client, is_official_openai_base_url
+from src.adapters.media.ffmpeg import ffmpeg_candidate_paths
 from src.config import Settings, get_settings
+from src.jobs.service import sanitize_error
 from src.schemas.setup import (
     ASRSettingsStatus,
     AudioConverterStatus,
@@ -15,6 +20,7 @@ from src.schemas.setup import (
     RemoteSettingsStatus,
     SetupComponentStatus,
     SetupConfigurationStatus,
+    SetupProbeResult,
     SetupRecommendation,
     SetupStatus,
 )
@@ -50,9 +56,13 @@ class SetupService:
         settings: Settings | None = None,
         *,
         command_finder: Callable[[str], str | None] = shutil.which,
+        client_factory: Callable[..., object] = create_openai_compatible_client,
+        http_client_factory: Callable[..., httpx.Client] = httpx.Client,
     ):
         self.settings = settings or get_settings()
         self.command_finder = command_finder
+        self.client_factory = client_factory
+        self.http_client_factory = http_client_factory
 
     @staticmethod
     def _file_status(component_id: str, label: str, path: Path) -> SetupComponentStatus:
@@ -92,15 +102,7 @@ class SetupService:
         return self._file_status(component_id, label, Path(found))
 
     def _ffmpeg_status(self, root: Path) -> SetupComponentStatus:
-        candidates = []
-        configured_path = os.environ.get("FFMPEG_PATH")
-        if configured_path:
-            candidates.append(Path(configured_path).expanduser())
-        candidates.extend([
-            root.parent / "data" / "tools" / "ffmpeg.exe",
-            root.parent.parent / ".tools" / "ffmpeg" / "node_modules" / "ffmpeg-static" / "ffmpeg.exe",
-        ])
-        for candidate in candidates:
+        for candidate in ffmpeg_candidate_paths(root.parent):
             try:
                 candidate = candidate.resolve()
             except OSError:
@@ -108,18 +110,19 @@ class SetupService:
             status = self._file_status("ffmpeg", "FFmpeg", candidate)
             if status.size_bytes is not None:
                 return status
-        try:
-            found = self.command_finder("ffmpeg.exe")
-        except OSError:
-            found = None
-        if found is not None:
-            return self._file_status("ffmpeg", "FFmpeg", Path(found))
+        for command_name in ("ffmpeg.exe", "ffmpeg"):
+            try:
+                found = self.command_finder(command_name)
+            except OSError:
+                found = None
+            if found is not None:
+                return self._file_status("ffmpeg", "FFmpeg", Path(found))
         return SetupComponentStatus(
             id="ffmpeg",
             label="FFmpeg",
             path=None,
             available=False,
-            detail="未在 FFMPEG_PATH、项目或工作区工具目录、PATH 中找到 ffmpeg.exe",
+            detail="未在 FFMPEG_PATH、项目或工作区工具目录、PATH 中找到 ffmpeg",
         )
 
     def _local_status(self) -> LocalASRStatus:
@@ -316,3 +319,125 @@ class SetupService:
             llm=llm,
             recommendations=recommendations,
         )
+
+    def probe(self, target: str) -> SetupProbeResult:
+        if target not in {"llm", "cloud_asr"}:
+            raise ValueError("仅支持验证 llm 或 cloud_asr 连通性")
+        status = self._remote_status(target)
+        if not status.configured or status.base_url is None:
+            return SetupProbeResult(
+                target=target,
+                ok=False,
+                latency_ms=0,
+                detail="当前配置不完整，请先补齐服务地址、模型与凭据或匿名开关",
+                model=status.model,
+                base_url=status.base_url,
+            )
+        started = time.perf_counter()
+        if target == "llm":
+            return self._probe_llm(status, started)
+        return self._probe_cloud_asr(status, started)
+
+    def _probe_llm(self, status: RemoteSettingsStatus, started: float) -> SetupProbeResult:
+        try:
+            client = self.client_factory(
+                api_key=self.settings.effective_llm_api_key,
+                base_url=self.settings.effective_llm_base_url,
+                allow_anonymous=self.settings.llm_allow_anonymous,
+                timeout=min(self.settings.llm_timeout_seconds, 15),
+            )
+            if client is None:
+                return SetupProbeResult(
+                    target="llm",
+                    ok=False,
+                    latency_ms=0,
+                    detail="尚未配置可用的 LLM 凭据或匿名模式",
+                    model=status.model,
+                    base_url=status.base_url,
+                )
+            response = client.chat.completions.create(
+                model=status.model,
+                messages=[{"role": "user", "content": 'Reply with JSON: {"ok": true}'}],
+                response_format={"type": "json_object"},
+            )
+            content = response.choices[0].message.content if getattr(response, "choices", None) else None
+            latency_ms = max(1, round((time.perf_counter() - started) * 1000))
+            if not isinstance(content, str) or not content.strip():
+                return SetupProbeResult(
+                    target="llm",
+                    ok=False,
+                    latency_ms=latency_ms,
+                    detail="LLM 响应为空，请确认所选模型支持 JSON 输出",
+                    model=status.model,
+                    base_url=status.base_url,
+                )
+            return SetupProbeResult(
+                target="llm",
+                ok=True,
+                latency_ms=latency_ms,
+                detail=f"LLM 连通正常，已返回有效响应（{latency_ms} ms）",
+                model=status.model,
+                base_url=status.base_url,
+            )
+        except Exception as error:
+            latency_ms = max(1, round((time.perf_counter() - started) * 1000))
+            return SetupProbeResult(
+                target="llm",
+                ok=False,
+                latency_ms=latency_ms,
+                detail=f"LLM 连通性验证失败：{sanitize_error(error)}",
+                model=status.model,
+                base_url=status.base_url,
+            )
+
+    def _probe_cloud_asr(self, status: RemoteSettingsStatus, started: float) -> SetupProbeResult:
+        headers = {"Accept": "application/json"}
+        secret = self.settings.effective_asr_api_key
+        if secret and secret.get_secret_value().strip():
+            headers["Authorization"] = f"Bearer {secret.get_secret_value().strip()}"
+        endpoint = f"{status.base_url.rstrip('/')}/models"
+        try:
+            with self.http_client_factory(
+                timeout=min(self.settings.asr_timeout_seconds, 15),
+                trust_env=False,
+                follow_redirects=False,
+            ) as http_client:
+                response = http_client.get(endpoint, headers=headers)
+            latency_ms = max(1, round((time.perf_counter() - started) * 1000))
+            if response.status_code in {401, 403}:
+                return SetupProbeResult(
+                    target="cloud_asr",
+                    ok=False,
+                    latency_ms=latency_ms,
+                    detail=f"网络 ASR 认证失败（HTTP {response.status_code}），请检查 ASR_API_KEY",
+                    model=status.model,
+                    base_url=status.base_url,
+                )
+            if 200 <= response.status_code < 400 or response.status_code == 404:
+                note = "服务端点可达且认证通过" if response.status_code < 400 else "服务端点可达（/models 未公开，实际转写能力以任务结果为准）"
+                return SetupProbeResult(
+                    target="cloud_asr",
+                    ok=True,
+                    latency_ms=latency_ms,
+                    detail=f"网络 ASR 验证通过：{note}（{latency_ms} ms）",
+                    model=status.model,
+                    base_url=status.base_url,
+                )
+            return SetupProbeResult(
+                target="cloud_asr",
+                ok=False,
+                latency_ms=latency_ms,
+                detail=f"网络 ASR 返回异常状态（HTTP {response.status_code}）",
+                model=status.model,
+                base_url=status.base_url,
+            )
+        except Exception as error:
+            latency_ms = max(1, round((time.perf_counter() - started) * 1000))
+            return SetupProbeResult(
+                target="cloud_asr",
+                ok=False,
+                latency_ms=latency_ms,
+                detail=f"网络 ASR 连通性验证失败：{sanitize_error(error)}",
+                model=status.model,
+                base_url=status.base_url,
+            )

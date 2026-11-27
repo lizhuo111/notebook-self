@@ -76,3 +76,36 @@ def test_viewpoint_patch_rejects_whitespace_only_evidence(viewpoint_client):
     assert response.status_code == 422
     with factory() as session:
         assert session.get(Viewpoint, viewpoint_id).statement == "当前研判"
+
+
+def test_topics_and_viewpoints_feed_endpoints_respect_filters_and_user_isolation(viewpoint_client, user_factory):
+    client, viewpoint_id, _, _ = viewpoint_client
+
+    topics = client.get("/api/v1/topics")
+    assert topics.status_code == 200, topics.text
+    topic_rows = topics.json()
+    assert len(topic_rows) == 1
+    assert topic_rows[0]["topic_label"] == "财政 政策"
+    assert topic_rows[0]["viewpoint_count"] == 1
+    assert topic_rows[0]["prediction_count"] == 1
+    assert topic_rows[0]["source_count"] == 1
+
+    filtered = client.get("/api/v1/viewpoints", params={"topic_key": "财政 政策", "type": "prediction"})
+    assert filtered.status_code == 200
+    items = filtered.json()
+    assert len(items) == 1
+    assert items[0]["id"] == str(viewpoint_id)
+    assert items[0]["source_name"] == "宏观观察站"
+    assert items[0]["evidence"][0]["quote"] == "原文"
+
+    empty_type = client.get("/api/v1/viewpoints", params={"type": "interpretation"})
+    assert empty_type.status_code == 200
+    assert empty_type.json() == []
+
+    other = user_factory("Other")
+    client.app.dependency_overrides[get_current_principal] = lambda: Principal(
+        user_id=other.id, display_name=other.display_name
+    )
+    assert client.get("/api/v1/topics").json() == []
+    assert client.get("/api/v1/viewpoints").json() == []
+

@@ -8,13 +8,19 @@ from src.config import get_settings
 
 def make_engine(database_url: str, **engine_options):
     sqlite = database_url.startswith("sqlite")
-    connect_args = {"check_same_thread": False} if sqlite else {}
+    connect_args = {"check_same_thread": False, "timeout": 30} if sqlite else {}
     engine = create_engine(database_url, connect_args=connect_args, pool_pre_ping=True, **engine_options)
     if sqlite:
+        is_memory = ":memory:" in database_url or "mode=memory" in database_url
+
         @event.listens_for(engine, "connect")
-        def enable_foreign_keys(connection, _):
+        def configure_sqlite(connection, _):
             cursor = connection.cursor()
             cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.execute("PRAGMA busy_timeout=5000")
+            if not is_memory:
+                cursor.execute("PRAGMA journal_mode=WAL")
+                cursor.execute("PRAGMA synchronous=NORMAL")
             cursor.close()
     return engine
 

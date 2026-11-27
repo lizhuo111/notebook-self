@@ -59,7 +59,7 @@ export function ServiceStatus() {
   }, [revision]);
 
   const workers = Object.values(health?.workers ?? {});
-  const workersHealthy = workers.every((worker) => worker.running && !worker.last_error);
+  const workersHealthy = workers.every((worker) => worker.running && (worker.healthy ?? !worker.last_error));
   const healthy = !failed && health?.status === "ok" && workersHealthy;
   const label = checking && !health && !failed
     ? "检查服务"
