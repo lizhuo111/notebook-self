@@ -3,108 +3,223 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { apiClient } from "../api/client";
+import type { QueueSummary } from "../api/types";
 import { job } from "../test/fixtures";
 import { JobCenter } from "./JobCenter";
 
 vi.mock("../api/client", () => ({
-  apiClient: { listJobs: vi.fn(), retryJob: vi.fn() },
+  apiClient: {
+    listJobs: vi.fn(),
+    retryJob: vi.fn(),
+    dismissJob: vi.fn(),
+    listBatches: vi.fn(),
+    getQueueSummary: vi.fn(),
+  },
 }));
+
+function makeSummary(tasks: NonNullable<QueueSummary["tasks"]>): QueueSummary {
+  const running = tasks.filter((t) => t.status === "running").length;
+  const queued = tasks.filter((t) => t.status === "queued").length;
+  const failed = tasks.filter((t) => t.status === "failed").length;
+  return {
+    running,
+    queued,
+    active: running + queued,
+    succeeded: 10,
+    failed,
+    cancelled: 0,
+    total: 10 + running + queued + failed,
+    completed: 10 + failed,
+    progress_percent: 80,
+    wave_total: running + queued,
+    wave_completed: 0,
+    wave_succeeded: 0,
+    wave_failed: 0,
+    wave_active: running + queued,
+    wave_progress_percent: 0,
+    active_batches: 0,
+    stages: [],
+    active_jobs: [],
+    tasks,
+  };
+}
 
 describe("JobCenter", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.mocked(apiClient.listJobs).mockResolvedValue([
-      { ...job, kind: "analyze", status: "failed", last_error: "ASR 提供方连接失败", content_id: "content-1" },
-    ]);
+    vi.mocked(apiClient.listJobs).mockResolvedValue([]);
+    vi.mocked(apiClient.listBatches).mockResolvedValue([]);
     vi.mocked(apiClient.retryJob).mockResolvedValue({ ...job, kind: "analyze", status: "queued", content_id: "content-1" });
+    vi.mocked(apiClient.dismissJob).mockResolvedValue(undefined);
+    vi.mocked(apiClient.getQueueSummary).mockResolvedValue(
+      makeSummary([
+        {
+          job_id: job.id,
+          kind: "transcribe",
+          status: "failed",
+          title: "美联储降息后的流动性去向",
+          source_name: "宏观观察站",
+          content_id: "content-1",
+          stage_label: "转录失败",
+          progress_percent: null,
+          progress_detail: null,
+          queue_position: null,
+          retry_backoff: false,
+          run_after: job.run_after,
+          last_error: "ASR 提供方连接失败",
+          updated_at: job.updated_at,
+        },
+      ]),
+    );
   });
 
   afterEach(() => {
     vi.useRealTimers();
   });
 
-  it("shows Chinese job types and processing errors, retries the real route and can reload", async () => {
+  it("shows failed tasks with retry and dismiss actions and hides succeeded items", async () => {
     const user = userEvent.setup();
     render(<JobCenter />);
     expect(await screen.findByText("ASR 提供方连接失败")).toBeVisible();
-    expect(screen.getByText("观点分析")).toBeInTheDocument();
-    expect(screen.queryByText("analyze")).not.toBeInTheDocument();
+    expect(screen.getByText("转录失败")).toBeInTheDocument();
+    expect(screen.queryByText("已完成")).not.toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: "重试任务" }));
+    await user.click(screen.getByRole("button", { name: "重试" }));
     await waitFor(() => expect(apiClient.retryJob).toHaveBeenCalledExactlyOnceWith(job.id));
-    expect(await screen.findByText("观点分析已重新排队，请等待后台处理。")).toBeInTheDocument();
-    await waitFor(() => expect(apiClient.listJobs).toHaveBeenCalledTimes(2));
-    const reloadButton = screen.getByRole("button", { name: "重新加载任务" });
-    await waitFor(() => expect(reloadButton).toBeEnabled());
-    await user.click(reloadButton);
-    await waitFor(() => expect(apiClient.listJobs).toHaveBeenCalledTimes(3));
+    expect(await screen.findByText("「美联储降息后的流动性去向」已重新加入队列。")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "移除" }));
+    await waitFor(() => expect(apiClient.dismissJob).toHaveBeenCalledExactlyOnceWith(job.id));
   });
 
-  it("keeps a retry failure visible and allows another attempt", async () => {
+  it("renders per-stage progress percentage for download/transcribe and stage-only label for summarize", async () => {
+    const onSelectContent = vi.fn();
     const user = userEvent.setup();
-    vi.mocked(apiClient.retryJob).mockRejectedValueOnce(new Error("任务服务暂时繁忙"));
-    render(<JobCenter />);
-    await user.click(await screen.findByRole("button", { name: "重试任务" }));
+    vi.mocked(apiClient.getQueueSummary).mockResolvedValue(
+      makeSummary([
+        {
+          job_id: "j-dl",
+          kind: "download",
+          status: "running",
+          title: "十月经济数据拆解",
+          source_name: "宏观观察站",
+          content_id: "c-1",
+          stage_label: "正在下载",
+          progress_percent: 64,
+          progress_detail: "12.8 MB / 20.0 MB",
+          queue_position: null,
+          retry_backoff: false,
+          run_after: job.run_after,
+          last_error: null,
+          updated_at: job.updated_at,
+        },
+        {
+          job_id: "j-asr",
+          kind: "transcribe",
+          status: "running",
+          title: "央行货币政策报告",
+          source_name: "宏观观察站",
+          content_id: "c-2",
+          stage_label: "正在转录",
+          progress_percent: 50,
+          progress_detail: "已转录 12/24 段",
+          queue_position: null,
+          retry_backoff: false,
+          run_after: job.run_after,
+          last_error: null,
+          updated_at: job.updated_at,
+        },
+        {
+          job_id: "j-sum",
+          kind: "analyze",
+          status: "running",
+          title: "财政刺激规模评估",
+          source_name: "宏观观察站",
+          content_id: "c-3",
+          stage_label: "正在总结",
+          progress_percent: null,
+          progress_detail: null,
+          queue_position: null,
+          retry_backoff: false,
+          run_after: job.run_after,
+          last_error: null,
+          updated_at: job.updated_at,
+        },
+        {
+          job_id: "j-q1",
+          kind: "transcribe",
+          status: "queued",
+          title: "排在后面的视频",
+          source_name: "财经笔记",
+          content_id: "c-4",
+          stage_label: "等待转录",
+          progress_percent: null,
+          progress_detail: null,
+          queue_position: 1,
+          retry_backoff: false,
+          run_after: job.run_after,
+          last_error: null,
+          updated_at: job.updated_at,
+        },
+      ]),
+    );
 
-    expect(await screen.findByText("重试失败：任务服务暂时繁忙")).toBeVisible();
-    expect(screen.getByRole("button", { name: "重试任务" })).toBeEnabled();
+    render(<JobCenter onSelectContent={onSelectContent} />);
+
+    expect(await screen.findByText("正在下载 64% · 12.8 MB / 20.0 MB")).toBeInTheDocument();
+    expect(screen.getByText("正在转录 50% · 已转录 12/24 段")).toBeInTheDocument();
+    expect(screen.getByText("正在总结…")).toBeInTheDocument();
+    expect(screen.getByText("等待转录 · 排队第 1 位")).toBeInTheDocument();
+
+    expect(screen.getByRole("progressbar", { name: "十月经济数据拆解进度" })).toHaveAttribute("aria-valuenow", "64");
+    expect(screen.getByRole("progressbar", { name: "央行货币政策报告进度" })).toHaveAttribute("aria-valuenow", "50");
+    expect(screen.getByRole("progressbar", { name: "财政刺激规模评估进度" })).not.toHaveAttribute("aria-valuenow");
+
+    await user.click(screen.getByRole("button", { name: "十月经济数据拆解" }));
+    expect(onSelectContent).toHaveBeenCalledWith("c-1");
   });
 
-  it("polls active jobs and stops when every job reaches a terminal state", async () => {
+  it("polls every 2 seconds while tasks are active and stops once queue clears", async () => {
     vi.useFakeTimers();
-    vi.mocked(apiClient.listJobs).mockResolvedValue([
-      { ...job, kind: "transcribe", status: "running", last_error: null },
-    ]);
+    vi.mocked(apiClient.getQueueSummary).mockResolvedValue(
+      makeSummary([
+        {
+          job_id: "j-run",
+          kind: "transcribe",
+          status: "running",
+          title: "测试视频",
+          source_name: "宏观观察站",
+          content_id: "c-1",
+          stage_label: "正在转录",
+          progress_percent: 30,
+          progress_detail: null,
+          queue_position: null,
+          retry_backoff: false,
+          run_after: job.run_after,
+          last_error: null,
+          updated_at: job.updated_at,
+        },
+      ]),
+    );
+
     render(<JobCenter />);
     await act(async () => {
       await Promise.resolve();
     });
 
-    expect(screen.getByText("语音转写")).toBeInTheDocument();
-    expect(screen.getByText("1 项任务等待或处理中，每 5 秒自动刷新")).toBeInTheDocument();
-    expect(apiClient.listJobs).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("正在转录 30%")).toBeInTheDocument();
+    expect(apiClient.getQueueSummary).toHaveBeenCalledTimes(1);
 
-    vi.mocked(apiClient.listJobs).mockResolvedValue([
-      { ...job, kind: "transcribe", status: "succeeded", last_error: null },
-    ]);
+    vi.mocked(apiClient.getQueueSummary).mockResolvedValue(makeSummary([]));
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(5_000);
+      await vi.advanceTimersByTimeAsync(2_000);
     });
-    expect(apiClient.listJobs).toHaveBeenCalledTimes(2);
-    expect(screen.getByText("已完成")).toBeInTheDocument();
+    expect(apiClient.getQueueSummary).toHaveBeenCalledTimes(2);
+    expect(screen.getByText("当前没有进行中或失败的任务")).toBeInTheDocument();
 
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(10_000);
+      await vi.advanceTimersByTimeAsync(6_000);
     });
-    expect(apiClient.listJobs).toHaveBeenCalledTimes(2);
-  });
-
-  it("shows linked content target, backoff error details, and navigates to associated content", async () => {
-    const user = userEvent.setup();
-    const onSelectContent = vi.fn();
-    vi.mocked(apiClient.listJobs).mockResolvedValue([
-      {
-        ...job,
-        kind: "analyze",
-        status: "queued",
-        attempt: 2,
-        content_id: "content-99",
-        content_title: "财政政策深度拆解",
-        source_name: "宏观观察站",
-        last_error: "LLM 临时超时",
-        last_failed_at: "2026-11-26T03:00:10Z",
-        run_after: "2026-11-26T03:05:10Z",
-      },
-    ]);
-
-    render(<JobCenter onSelectContent={onSelectContent} />);
-
-    expect(await screen.findByText("等待自动重试")).toBeInTheDocument();
-    expect(screen.getByText("财政政策深度拆解")).toBeInTheDocument();
-    expect(screen.getByText("宏观观察站")).toBeInTheDocument();
-    expect(screen.getByText("LLM 临时超时")).toBeInTheDocument();
-
-    await user.click(screen.getByRole("button", { name: "查看关联内容" }));
-    expect(onSelectContent).toHaveBeenCalledWith("content-99");
+    expect(apiClient.getQueueSummary).toHaveBeenCalledTimes(2);
   });
 });

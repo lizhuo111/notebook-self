@@ -17,10 +17,16 @@ class PlatformSpec:
     label: str
     login_url: str
     cookie_domain: str
+    required_cookie_names: tuple[str, ...] = ()
 
 
 PLATFORM_SPECS = {
-    "bilibili": PlatformSpec("哔哩哔哩", "https://passport.bilibili.com/login", "bilibili.com"),
+    "bilibili": PlatformSpec(
+        "哔哩哔哩",
+        "https://passport.bilibili.com/login",
+        "bilibili.com",
+        required_cookie_names=("SESSDATA",),
+    ),
     "youtube": PlatformSpec("YouTube", "https://www.youtube.com/", "youtube.com"),
     "zhihu": PlatformSpec("知乎", "https://www.zhihu.com/signin", "zhihu.com"),
 }
@@ -78,11 +84,31 @@ class PlatformSessionStore:
             raise PlatformAuthError("保存的登录状态格式无效，请清除后重新登录")
         return value
 
+    @staticmethod
+    def _has_required_auth_cookies(platform: str, cookies: list[dict[str, Any]]) -> bool:
+        required = platform_spec(platform).required_cookie_names
+        if not required:
+            return bool(cookies)
+        now = datetime.now(UTC).timestamp()
+        present: set[str] = set()
+        for cookie in cookies:
+            value = str(cookie.get("value") or "").strip()
+            if not value:
+                continue
+            try:
+                expires = int(cookie.get("expires", -1))
+            except (TypeError, ValueError):
+                continue
+            if expires > 0 and expires <= now:
+                continue
+            present.add(str(cookie.get("name") or ""))
+        return any(name in present for name in required)
+
     def save(self, platform: str, cookies: list[dict[str, Any]]) -> datetime:
         spec = platform_spec(platform)
         allowed = self._allowed_cookies(platform, cookies)
-        if not allowed:
-            raise PlatformAuthError(f"尚未检测到{spec.label}登录信息，请在登录窗口完成登录后再保存")
+        if not allowed or not self._has_required_auth_cookies(platform, allowed):
+            raise PlatformAuthError(f"尚未检测到{spec.label}有效登录状态，请在登录窗口完成登录后再保存")
         saved_at = datetime.now(UTC)
         path = self._path(platform)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -110,7 +136,10 @@ class PlatformSessionStore:
         return self._allowed_cookies(platform, self._read(platform).get("cookies", []))
 
     def cookie_jar(self, platform: str) -> CookieJar | None:
-        return self._cookie_jar(self.cookies(platform))
+        cookies = self.cookies(platform)
+        if not self._has_required_auth_cookies(platform, cookies):
+            return None
+        return self._cookie_jar(cookies)
 
     @staticmethod
     def _cookie_jar(cookies: list[dict[str, Any]]) -> CookieJar | None:
@@ -147,7 +176,8 @@ class PlatformSessionStore:
     def status(self, platform: str) -> dict[str, Any]:
         spec = platform_spec(platform)
         data = self._read(platform)
-        cookie_jar = self._cookie_jar(self._allowed_cookies(platform, data.get("cookies", [])))
+        allowed = self._allowed_cookies(platform, data.get("cookies", []))
+        cookie_jar = self._cookie_jar(allowed) if self._has_required_auth_cookies(platform, allowed) else None
         cookie_count = len(cookie_jar) if cookie_jar is not None else 0
         saved_at = data.get("saved_at") if cookie_count else None
         return {

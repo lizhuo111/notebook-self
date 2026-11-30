@@ -88,6 +88,10 @@ class ImportService:
         )
         if membership is None:
             session.add(LibraryItem(user_id=principal.user_id, content_id=content.id, added_at=now))
+        elif membership.deleted_at is not None:
+            membership.deleted_at = None
+            membership.added_at = now
+            membership.read_at = None
 
     def _save(
         self,

@@ -85,7 +85,7 @@ class ReanalysisRequest(BaseModel):
     force: bool = False
 
 
-JobStatus = Literal["queued", "running", "failed", "succeeded"]
+JobStatus = Literal["queued", "running", "failed", "succeeded", "cancelled"]
 
 
 class JobView(BaseModel):
@@ -94,8 +94,10 @@ class JobView(BaseModel):
     id: UUID
     kind: str
     status: JobStatus
+    queue_position: int | None = None
     content_id: UUID | None
     subscription_id: UUID | None
+    batch_id: UUID | None = None
     payload: dict
     attempt: int
     run_after: datetime
@@ -105,3 +107,69 @@ class JobView(BaseModel):
     updated_at: datetime
     content_title: str | None = None
     source_name: str | None = None
+
+
+class QueueStageSummary(BaseModel):
+    kind: str
+    running: int = 0
+    queued: int = 0
+    succeeded: int = 0
+    failed: int = 0
+    cancelled: int = 0
+
+
+class QueueItemView(BaseModel):
+    id: UUID
+    kind: str
+    status: JobStatus
+    queue_position: int | None = None
+    content_id: UUID | None = None
+    content_title: str | None = None
+    source_name: str | None = None
+    batch_id: UUID | None = None
+    attempt: int = 0
+    run_after: datetime
+    last_error: str | None = None
+    last_failed_at: datetime | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class QueueTaskView(BaseModel):
+    job_id: UUID
+    kind: str
+    status: Literal["running", "queued", "failed"]
+    title: str
+    source_name: str | None = None
+    content_id: UUID | None = None
+    batch_id: UUID | None = None
+    stage_label: str
+    progress_percent: int | None = None
+    progress_detail: str | None = None
+    queue_position: int | None = None
+    retry_backoff: bool = False
+    run_after: datetime
+    last_error: str | None = None
+    updated_at: datetime
+
+
+class QueueSummaryView(BaseModel):
+    running: int = 0
+    queued: int = 0
+    active: int = 0
+    succeeded: int = 0
+    failed: int = 0
+    cancelled: int = 0
+    total: int = 0
+    completed: int = 0
+    progress_percent: int = 0
+    wave_total: int = 0
+    wave_completed: int = 0
+    wave_succeeded: int = 0
+    wave_failed: int = 0
+    wave_active: int = 0
+    wave_progress_percent: int = 0
+    active_batches: int = 0
+    stages: list[QueueStageSummary] = Field(default_factory=list)
+    active_jobs: list[QueueItemView] = Field(default_factory=list)
+    tasks: list[QueueTaskView] = Field(default_factory=list)

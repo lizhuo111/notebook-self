@@ -69,7 +69,7 @@ def test_saving_requires_a_cookie_for_the_selected_platform(tmp_path):
 
 def test_clear_session_removes_saved_cookies_and_browser_profile(tmp_path):
     store = PlatformSessionStore(tmp_path)
-    store.save("bilibili", [cookie("bilibili")])
+    store.save("bilibili", [cookie("bilibili", "SESSDATA")])
     profile = store.profile_dir("bilibili")
     profile.mkdir(parents=True)
     (profile / "Preferences").write_text("synthetic browser state", encoding="utf-8")
@@ -181,3 +181,25 @@ def test_platform_auth_api_rejects_unknown_platform(tmp_path):
 
     assert response.status_code == 400
     assert "仅支持" in response.json()["detail"]
+
+
+def test_bilibili_guest_only_cookies_are_not_treated_as_logged_in(tmp_path):
+    import json
+
+    store = PlatformSessionStore(tmp_path)
+    guest_cookies = [cookie("bilibili", "buvid3", "guest-id"), cookie("bilibili", "b_nut", "123")]
+    with pytest.raises(PlatformAuthError, match="有效登录状态"):
+        store.save("bilibili", guest_cookies)
+
+    # Simulate legacy persisted file containing only guest cookies.
+    session_file = tmp_path / "sessions" / "bilibili.json"
+    session_file.parent.mkdir(parents=True, exist_ok=True)
+    session_file.write_text(
+        json.dumps({"version": 1, "saved_at": "2026-11-27T00:00:00+00:00", "cookies": guest_cookies}),
+        encoding="utf-8",
+    )
+
+    assert store.cookie_jar("bilibili") is None
+    assert store.status("bilibili")["session_saved"] is False
+    assert store.status("bilibili")["cookie_count"] == 0
+

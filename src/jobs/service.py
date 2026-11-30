@@ -38,6 +38,7 @@ class JobService:
         *,
         content_id: UUID | None = None,
         subscription_id: UUID | None = None,
+        batch_id: UUID | None = None,
         payload: dict | None = None,
         run_after: datetime | None = None,
         session: Session | None = None,
@@ -59,6 +60,7 @@ class JobService:
                 idempotency_key=idempotency_key,
                 content_id=content_id,
                 subscription_id=subscription_id,
+                batch_id=batch_id,
                 payload=payload or {},
                 run_after=run_after or utcnow(),
             )
@@ -236,5 +238,23 @@ class JobService:
             job.last_failed_at = None
             job.lease_owner = None
             job.lease_expires_at = None
+            session.commit()
+            return job
+
+    def dismiss(self, principal: Principal, job_id: UUID) -> Job:
+        with self.session_factory() as session:
+            job = session.scalar(
+                select(Job).where(
+                    Job.id == job_id,
+                    Job.user_id == principal.user_id,
+                    Job.status == "failed",
+                )
+            )
+            if job is None:
+                raise ValueError("Only a failed job owned by the current user can be dismissed")
+            job.status = "cancelled"
+            job.lease_owner = None
+            job.lease_expires_at = None
+            job.last_error = "用户已移除失败任务"
             session.commit()
             return job

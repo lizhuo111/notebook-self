@@ -8,6 +8,7 @@ from uuid import uuid4
 
 from src.core.sanitize import sanitize_error
 from src.db.base import utcnow
+from src.jobs.progress import JobProgressTracker
 from src.jobs.service import JobService
 from src.jobs.types import JobHandler, JobLeaseError, UnknownJobKindError
 from src.logging_config import get_logger
@@ -23,11 +24,13 @@ class Worker:
         worker_id: str | None = None,
         clock: Callable[[], datetime] = utcnow,
         heartbeat_interval: float = 60,
+        progress_tracker: JobProgressTracker | None = None,
     ):
         self.service = service
         self.worker_id = worker_id or str(uuid4())
         self.clock = clock
         self.heartbeat_interval = heartbeat_interval
+        self.progress_tracker = progress_tracker
 
     def run_once(
         self,
@@ -82,4 +85,7 @@ class Worker:
                 self.service.fail(job.id, self.worker_id, error, self.clock())
             except JobLeaseError:
                 pass
+        finally:
+            if self.progress_tracker is not None:
+                self.progress_tracker.clear(job.id)
         return True

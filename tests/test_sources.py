@@ -665,3 +665,116 @@ def test_live_entry_keeps_cursor_from_skipping_it_after_newer_video_succeeds(ser
     assert [item.external_id for item in second.processable] == ["live-stream"]
 
 
+def test_bilibili_adapter_bypasses_system_proxy_and_surfaces_412_block():
+    import yt_dlp
+
+    from src.adapters.sources.base import SourceFetchError
+    from src.adapters.sources.ytdlp import BilibiliSourceAdapter
+
+    captured_options = {}
+
+    class BlockedYDL:
+        def __init__(self, options):
+            captured_options.update(options)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+        def extract_info(self, url, download):
+            raise yt_dlp.utils.DownloadError("ERROR: [BilibiliSpaceVideo] Request is blocked by server (412)")
+
+    adapter = BilibiliSourceAdapter(ydl_factory=BlockedYDL)
+    with pytest.raises(SourceFetchError, match="412.*扫码"):
+        adapter.profile("https://space.bilibili.com/6203766")
+
+    assert captured_options["proxy"] == ""
+    assert captured_options["ignoreerrors"] is False
+
+
+def test_bilibili_profile_strips_tracking_params_and_resolves_uploader_name():
+    from src.adapters.sources.ytdlp import BilibiliSourceAdapter
+
+    class FakeYDL:
+        def __init__(self, options):
+            self.options = options
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+        def extract_info(self, url, download):
+            if self.options.get("extract_flat"):
+                return {
+                    "id": "3546730274491161",
+                    "title": None,
+                    "channel": None,
+                    "uploader": None,
+                    "webpage_url": url,
+                    "entries": [{"id": "BV1AkyHzFEhU", "url": "https://www.bilibili.com/video/BV1AkyHzFEhU"}],
+                }
+            return {"id": "BV1AkyHzFEhU", "uploader": "真实UP主", "channel": "真实UP主"}
+
+    profile = BilibiliSourceAdapter(ydl_factory=FakeYDL).profile(
+        "https://space.bilibili.com/3546730274491161?spm_id_from=333.1007.tianma.1-3-3.click"
+    )
+
+    assert profile.external_id == "3546730274491161"
+    assert profile.name == "真实UP主"
+    assert profile.canonical_url == "https://space.bilibili.com/3546730274491161"
+
+
+def test_ytdlp_discover_paginates_with_playlist_slice_and_targets_youtube_videos_tab():
+    since = datetime(2026, 11, 20, 0, 0, tzinfo=UTC)
+    seen = []
+
+    class FakeYDL:
+        def __init__(self, options):
+            self.options = options
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+        def extract_info(self, url, download):
+            if self.options.get("extract_flat"):
+                seen.append((url, self.options.get("playliststart"), self.options.get("playlistend")))
+                return {
+                    "_type": "playlist",
+                    "entries": [
+                        {"_type": "playlist", "id": "shorts-tab", "title": "TED - Shorts"},
+                        {
+                            "_type": "video",
+                            "id": "v1",
+                            "title": "v1",
+                            "webpage_url": "https://www.youtube.com/watch?v=v1",
+                            "timestamp": (since + timedelta(hours=1)).timestamp(),
+                            "availability": "public",
+                            "live_status": "not_live",
+                        },
+                    ],
+                }
+            raise AssertionError("Should not need detail fetch")
+
+    adapter = YouTubeSourceAdapter(ydl_factory=FakeYDL, discover_page_size=2)
+    source = Source(
+        platform="youtube",
+        external_id="UCAuUUnT6oDeKwE6v1NGQxug",
+        canonical_url="https://www.youtube.com/channel/UCAuUUnT6oDeKwE6v1NGQxug",
+        name="TED",
+    )
+    page = adapter.discover(source, since)
+
+    assert seen == [("https://www.youtube.com/channel/UCAuUUnT6oDeKwE6v1NGQxug/videos", 1, 2)]
+    assert [item.external_id for item in page.items] == ["v1"]
+    assert page.next_cursor == "2"
+
+
+
+

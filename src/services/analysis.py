@@ -16,6 +16,7 @@ from src.db.models import (
     Analysis,
     Content,
     Evidence,
+    IngestionBatch,
     Viewpoint,
 )
 from src.db.session import get_default_session_factory
@@ -201,6 +202,10 @@ class AnalysisService:
         content = prepared.content
         input_hash = self._analysis_input_hash(prepared)
         with self.session_factory() as session:
+            from src.repositories.access import get_owned_content
+
+            if get_owned_content(session, principal.user_id, content.id) is None:
+                raise PermissionError("内容已删除或当前用户无权访问，放弃保存分析结果")
             if not force and session.scalar(
                 select(Viewpoint.id)
                 .where(
@@ -243,13 +248,24 @@ class AnalysisService:
             session.commit()
             return analysis
 
+    def _batch_stopped(self, batch_id: UUID | None) -> bool:
+        if batch_id is None:
+            return False
+        with self.session_factory() as session:
+            status = session.scalar(select(IngestionBatch.status).where(IngestionBatch.id == batch_id))
+            return status in {"stopped", "rolled_back"}
+
     def analyze_content(
         self,
         principal: Principal,
         content_id: UUID,
         force: bool = False,
         topic_hint: str | None = None,
+        *,
+        batch_id: UUID | None = None,
     ) -> Analysis:
+        if self._batch_stopped(batch_id):
+            raise PermissionError("所属导入批次已停止，跳过分析")
         if not force and self._has_edited_viewpoint(principal, content_id):
             raise EditedAnalysisError("当前观点包含人工修改；重新分析前必须显式确认")
         prepared = self._load_input(principal, content_id)
@@ -257,6 +273,8 @@ class AnalysisService:
         provider = self._get_provider()
         results = []
         for index, chunk in enumerate(chunks):
+            if self._batch_stopped(batch_id):
+                raise PermissionError("所属导入批次已停止，中止观点分析")
             request = AnalysisRequest(
                 title=prepared.content.title,
                 author=prepared.author,
@@ -283,4 +301,6 @@ class AnalysisService:
                     break
         result = self._merge(results)
         self._validate_result(result, prepared.records)
+        if self._batch_stopped(batch_id):
+            raise PermissionError("所属导入批次已停止，放弃保存分析结果")
         return self._persist(principal, prepared, result, provider, force=force)

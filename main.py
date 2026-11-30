@@ -101,6 +101,7 @@ def _worker_for_pool(services: ApplicationServices, pool_name: str) -> Worker:
         worker_id=f"{pool_name}-{uuid4().hex[:12]}",
         clock=services.worker.clock,
         heartbeat_interval=services.worker.heartbeat_interval,
+        progress_tracker=services.progress_tracker,
     )
 
 
@@ -118,9 +119,19 @@ def build_worker_threads(services: ApplicationServices, stop_event: Event, worke
         ),
         Thread(
             target=worker_runner,
+            args=(_worker_for_pool(services, "discover"), services.handlers, stop_event),
+            kwargs={
+                "kinds": ["discover"],
+                "health": services.health,
+                "name": "discover",
+            },
+            name="insights-discover",
+        ),
+        Thread(
+            target=worker_runner,
             args=(_worker_for_pool(services, "general"), services.handlers, stop_event),
             kwargs={
-                "exclude_kinds": {"transcribe", *INTERACTIVE_JOB_KINDS},
+                "exclude_kinds": {"transcribe", "discover", *INTERACTIVE_JOB_KINDS},
                 "health": services.health,
                 "name": "general",
             },

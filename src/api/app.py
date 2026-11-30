@@ -7,10 +7,11 @@ from fastapi.responses import FileResponse, JSONResponse
 
 from src.adapters.auth.platforms import PlatformSessionStore
 from src.api.deps import get_current_principal, require_mobile_access
-from src.api.routes import briefs, contents, imports, jobs, platform_auth, setup, sources, videos, viewpoints, zhihu
+from src.api.routes import batches, briefs, contents, imports, jobs, platform_auth, setup, sources, videos, viewpoints, zhihu
 from src.bootstrap import ApplicationServices, build_services
 from src.config import get_settings
 from src.logging_config import get_logger
+from src.services.batches import BatchService
 
 api_logger = get_logger("api")
 from src.services.bilibili_qr import BilibiliQRService
@@ -31,6 +32,7 @@ def create_app(
     viewpoint_service: ViewpointService | None = None,
     content_query_service: ContentQueryService | None = None,
     brief_service: BriefService | None = None,
+    batch_service: BatchService | None = None,
     *,
     services: ApplicationServices | None = None,
     static_dir: Path | None = None,
@@ -93,6 +95,7 @@ def create_app(
         app.state.viewpoint_service = services.viewpoint_service
         app.state.content_query_service = services.content_query_service
         app.state.brief_service = services.brief_service
+        app.state.batch_service = services.batch_service
         app.dependency_overrides[get_current_principal] = services.principal
     else:
         app.state.setup_service = SetupService()
@@ -103,6 +106,7 @@ def create_app(
         app.state.viewpoint_service = viewpoint_service or ViewpointService()
         app.state.content_query_service = content_query_service or ContentQueryService()
         app.state.brief_service = brief_service or BriefService()
+        app.state.batch_service = batch_service or BatchService()
     app.include_router(sources.router, prefix="/api/v1")
     app.include_router(videos.router, prefix="/api/v1")
     app.include_router(zhihu.router, prefix="/api/v1")
@@ -110,6 +114,7 @@ def create_app(
     app.include_router(viewpoints.router, prefix="/api/v1")
     app.include_router(contents.router, prefix="/api/v1")
     app.include_router(briefs.router, prefix="/api/v1")
+    app.include_router(batches.router, prefix="/api/v1")
     app.include_router(jobs.router, prefix="/api/v1")
     app.include_router(setup.router, prefix="/api/v1")
     app.include_router(platform_auth.router, prefix="/api/v1")

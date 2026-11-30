@@ -210,3 +210,54 @@ def test_content_list_batches_evidence_queries_without_n_plus_one(engine, query_
     # 1 contents + 1 analyses + 1 viewpoints + 1 batched evidence = 4 queries (not 24).
     assert len(executed) <= 5
 
+
+def test_delete_content_soft_deletes_cancels_jobs_and_prevents_auto_reingest(
+    query_setup, content_factory
+):
+    from datetime import UTC, datetime
+
+    from src.adapters.sources.base import DiscoveryPage
+    from src.adapters.sources.registry import SourceRegistry
+    from src.db.models import Analysis, Job, Viewpoint
+    from src.jobs.service import JobService
+    from src.services.sources import SourceService
+    from tests.source_fakes import FakeSourceAdapter, make_video_item
+
+    factory, principal, source, service = query_setup
+    now = datetime(2026, 11, 30, 4, 0, tzinfo=UTC)
+    adapter = FakeSourceAdapter()
+    job_service = JobService(factory)
+    source_service = SourceService(factory, SourceRegistry([adapter]), job_service)
+    subscription = source_service.subscribe(principal, "https://www.youtube.com/@macro", lookback_days=7)
+    adapter.pages = [DiscoveryPage([make_video_item("vid-del", now)], None)]
+    discovered = source_service.discover_subscription(subscription.id, now)
+    content = discovered.processable[0]
+
+    with factory() as session:
+        persist_viewpoint(session, principal, content)
+        session.commit()
+
+    deleted = service.delete_content(principal, content.id)
+    assert deleted["deleted"] is True
+    assert deleted["was_unread"] is True
+    assert service.list(principal, ContentFilters()).items == []
+    with pytest.raises(ContentNotFoundError):
+        service.get_detail(principal, content.id)
+    with factory() as session:
+        assert session.query(Viewpoint).filter_by(content_id=content.id).count() == 0
+        assert session.query(Analysis).filter_by(content_id=content.id).count() == 0
+        dl_job = session.query(Job).filter_by(content_id=content.id, kind="download").one()
+        assert dl_job.status == "cancelled"
+
+    # Subsequent automatic discovery skips the deleted item instead of pulling it back.
+    adapter.pages = [DiscoveryPage([make_video_item("vid-del", now)], None)]
+    again = source_service.discover_subscription(subscription.id, now)
+    assert again.processable == []
+    assert service.list(principal, ContentFilters()).items == []
+
+    # Explicit manual single-video import restores it.
+    adapter.video = lambda url: make_video_item("vid-del", now)
+    source_service.import_video(principal, "https://www.youtube.com/watch?v=vid-del")
+    assert [item.id for item in service.list(principal, ContentFilters()).items] == [content.id]
+
+

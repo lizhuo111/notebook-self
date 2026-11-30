@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+import re
 from typing import Any
 from urllib.parse import urlparse
 
@@ -25,6 +26,8 @@ class YtDlpSourceAdapter:
     platform = ""
     hosts: tuple[str, ...] = ()
     older_stop_streak = 3
+    discover_page_size = 30
+    bypass_proxy = False
 
     def __init__(
         self,
@@ -33,32 +36,54 @@ class YtDlpSourceAdapter:
         session_store: PlatformSessionStore | None = None,
         *,
         older_stop_streak: int | None = None,
+        discover_page_size: int | None = None,
     ):
         self.ydl_factory = ydl_factory or yt_dlp.YoutubeDL
         self.session_store = session_store or PlatformSessionStore(get_settings().auth_dir)
+        self._active_slice: tuple[int, int] | None = None
         if older_stop_streak is not None:
             if older_stop_streak < 1:
                 raise ValueError("older_stop_streak must be at least 1")
             self.older_stop_streak = older_stop_streak
+        if discover_page_size is not None:
+            if discover_page_size < 1:
+                raise ValueError("discover_page_size must be at least 1")
+            self.discover_page_size = discover_page_size
         self.media_downloader = media_downloader or YtDlpMediaDownloader(
             ydl_factory=self.ydl_factory,
             platform=self.platform,
             session_store=self.session_store,
         )
 
+    @staticmethod
+    def _classify_download_error(error: BaseException, platform: str) -> SourceError:
+        message = str(error).lower()
+        if "412" in message or "blocked by server" in message:
+            platform_hint = "可在“设置 / 平台登录”扫码连接哔哩哔哩后重试" if platform == "bilibili" else "可在“设置 / 平台登录”登录后重试"
+            return SourceFetchError(f"平台触发风控拦截（HTTP 412）；{platform_hint}，或改用手动导入")
+        if any(marker in message for marker in ("404", "not exist", "deleted", "private video", "video unavailable")):
+            return SourceUnavailableError("内容不可用、已删除或需要授权；可在“设置 / 平台登录”登录后重试，或改用手动导入")
+        if any(marker in message for marker in ("ssl", "unexpected_eof", "timed out", "connection")):
+            return SourceFetchError("网络连接平台失败或超时，请检查网络或代理设置后重试，或改用手动导入")
+        return SourceFetchError("平台拒绝访问或请求超时；可在“设置 / 平台登录”登录后重试，或改用手动导入")
+
     def _extract(self, url: str, *, flat: bool = False, limit: int | None = None):
         options: dict[str, Any] = {
             "quiet": True,
             "no_warnings": True,
             "skip_download": True,
-            "ignoreerrors": True,
+            "ignoreerrors": False,
             "noplaylist": not flat,
             "socket_timeout": 20,
             "retries": 0,
             "extractor_retries": 0,
         }
+        if self.bypass_proxy:
+            options["proxy"] = ""
         if flat:
             options["extract_flat"] = "discard_in_playlist"
+            if limit is None and self._active_slice is not None:
+                options["playliststart"], options["playlistend"] = self._active_slice
         if limit is not None:
             options["playlistend"] = limit
         cookie_jar = self.session_store.cookie_jar(self.platform)
@@ -70,8 +95,8 @@ class YtDlpSourceAdapter:
                 if info is None:
                     raise SourceUnavailableError("内容不可用、已删除或需要授权；可在“设置 / 平台登录”登录后重试，或改用手动导入")
                 return info
-        except yt_dlp.utils.DownloadError:
-            raise SourceFetchError("平台拒绝访问或请求超时；可在“设置 / 平台登录”登录后重试，或改用手动导入") from None
+        except yt_dlp.utils.DownloadError as error:
+            raise self._classify_download_error(error, self.platform) from None
 
     @staticmethod
     def _timestamp(info: dict) -> datetime | None:
@@ -131,15 +156,36 @@ class YtDlpSourceAdapter:
             },
         )
 
+    def _canonical_profile_url(self, url: str, external_id: str, info: dict) -> str:
+        return info.get("channel_url") or info.get("uploader_url") or info.get("webpage_url") or url
+
+    def _discover_url(self, source: Source) -> str:
+        return source.canonical_url
+
     def profile(self, url: str) -> SourceProfile:
         info = self._extract(url, flat=True, limit=1)
         external_id = str(info.get("channel_id") or info.get("uploader_id") or info.get("id") or urlparse(url).path.rstrip("/").split("/")[-1])
+        name = info.get("channel") or info.get("uploader") or info.get("title")
+        avatar_url = info.get("thumbnail")
+        if not name:
+            entries = list(info.get("entries") or [])
+            first = next((entry for entry in entries if isinstance(entry, dict)), None)
+            if first is not None:
+                name = first.get("channel") or first.get("uploader")
+                first_url = first.get("webpage_url") or first.get("original_url") or first.get("url")
+                if not name and first_url:
+                    try:
+                        detailed = self._extract(first_url, flat=False)
+                        name = detailed.get("channel") or detailed.get("uploader")
+                        avatar_url = avatar_url or detailed.get("channel_avatar_url") or detailed.get("thumbnail")
+                    except SourceError:
+                        pass
         return SourceProfile(
             platform=self.platform,
             external_id=external_id,
-            name=info.get("channel") or info.get("uploader") or info.get("title") or external_id,
-            canonical_url=info.get("channel_url") or info.get("uploader_url") or info.get("webpage_url") or url,
-            avatar_url=info.get("thumbnail"),
+            name=name or external_id,
+            canonical_url=self._canonical_profile_url(url, external_id, info),
+            avatar_url=avatar_url,
         )
 
     @classmethod
@@ -159,16 +205,27 @@ class YtDlpSourceAdapter:
 
     def discover(self, source: Source, since: datetime, cursor: str | None = None) -> DiscoveryPage:
         since_utc = since.replace(tzinfo=UTC) if since.tzinfo is None else since.astimezone(UTC)
-        info = self._extract(source.canonical_url, flat=True)
+        offset = int(cursor) if cursor is not None and cursor.isdigit() else 0
+        self._active_slice = (offset + 1, offset + self.discover_page_size)
+        try:
+            info = self._extract(self._discover_url(source), flat=True)
+        finally:
+            self._active_slice = None
         entries = info.get("entries") or []
         items = []
         older_streak = 0
+        raw_count = 0
+        stopped_early = False
         for entry in entries:
             if not entry:
+                continue
+            raw_count += 1
+            if entry.get("_type") == "playlist":
                 continue
             if self._entry_is_definitely_older(entry, since_utc):
                 older_streak += 1
                 if older_streak >= self.older_stop_streak:
+                    stopped_early = True
                     break
                 continue
             entry_url = entry.get("webpage_url") or entry.get("original_url") or entry.get("url") or ""
@@ -195,6 +252,7 @@ class YtDlpSourceAdapter:
                 if published_utc < since_utc:
                     older_streak += 1
                     if older_streak >= self.older_stop_streak:
+                        stopped_early = True
                         break
                     continue
                 older_streak = 0
@@ -202,20 +260,45 @@ class YtDlpSourceAdapter:
                 item.availability = "unknown_date"
                 item.availability_reason = "缺少精确发布时间，无法判断是否在所选回溯范围内"
             items.append(item)
-        return DiscoveryPage(items=items, next_cursor=None)
+        next_cursor = None if (stopped_early or raw_count < self.discover_page_size) else str(offset + raw_count)
+        return DiscoveryPage(items=items, next_cursor=next_cursor)
 
     def video(self, url: str) -> DiscoveryItem:
         return self._to_item(self._extract(url, flat=False))
 
-    def download(self, content: Content, destination: Path) -> Path:
-        return self.media_downloader.download(content.canonical_url, destination)
+    def download(self, content: Content, destination: Path, *, progress_callback=None) -> Path:
+        if progress_callback is None:
+            return self.media_downloader.download(content.canonical_url, destination)
+        return self.media_downloader.download(
+            content.canonical_url,
+            destination,
+            progress_callback=progress_callback,
+        )
 
 
 class YouTubeSourceAdapter(YtDlpSourceAdapter):
     platform = "youtube"
     hosts = ("youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be")
 
+    def _discover_url(self, source: Source) -> str:
+        parsed = urlparse(source.canonical_url)
+        path = parsed.path.rstrip("/")
+        if re.fullmatch(r"/(?:@[^/]+|(?:channel|c|user)/[^/]+)", path):
+            return f"{parsed.scheme}://{parsed.netloc}{path}/videos"
+        return source.canonical_url
+
 
 class BilibiliSourceAdapter(YtDlpSourceAdapter):
     platform = "bilibili"
     hosts = ("bilibili.com", "www.bilibili.com", "m.bilibili.com", "b23.tv")
+    bypass_proxy = True
+
+    def _canonical_profile_url(self, url: str, external_id: str, info: dict) -> str:
+        if external_id.isdigit():
+            return f"https://space.bilibili.com/{external_id}"
+        parsed = urlparse(url)
+        if (parsed.hostname or "").lower() == "space.bilibili.com":
+            uid = parsed.path.strip("/").split("/")[0]
+            if uid.isdigit():
+                return f"https://space.bilibili.com/{uid}"
+        return super()._canonical_profile_url(url, external_id, info)

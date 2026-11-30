@@ -31,6 +31,9 @@ export function useContents(sourceId?: string) {
         }
       : item));
   }, []);
+  const removeItem = useCallback((contentId: string) => {
+    setItems((current) => current.filter((item) => item.id !== contentId));
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -98,5 +101,6 @@ export function useContents(sourceId?: string) {
     reload,
     markItemRead,
     patchItem,
+    removeItem,
   };
 }

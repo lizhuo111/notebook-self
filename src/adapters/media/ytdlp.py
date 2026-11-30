@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
+import time
 from typing import Any
 
 import yt_dlp
@@ -38,7 +40,17 @@ class YtDlpMediaDownloader:
             raise MediaDownloadError("下载完成但未找到有效媒体文件")
         return path
 
-    def download(self, url: str, destination: Path) -> Path:
+    @staticmethod
+    def _format_mb(byte_count: int) -> str:
+        return f"{byte_count / (1024 * 1024):.1f} MB"
+
+    def download(
+        self,
+        url: str,
+        destination: Path,
+        *,
+        progress_callback: Callable[[int | None, str | None], None] | None = None,
+    ) -> Path:
         self._prepare_destination(destination)
         options: dict[str, Any] = {
             "quiet": True,
@@ -52,6 +64,33 @@ class YtDlpMediaDownloader:
             "format": "bestaudio/best",
             "outtmpl": str(destination / "%(id)s.%(ext)s"),
         }
+        if progress_callback is not None:
+            last_report = {"percent": -1, "ts": 0.0}
+
+            def _on_progress(event: dict[str, Any]) -> None:
+                status = event.get("status")
+                if status == "finished":
+                    progress_callback(100, None)
+                    return
+                if status != "downloading":
+                    return
+                downloaded = int(event.get("downloaded_bytes") or 0)
+                total = event.get("total_bytes") or event.get("total_bytes_estimate")
+                percent: int | None = None
+                detail: str | None = None
+                if total and total > 0:
+                    total_int = int(total)
+                    percent = min(99, max(0, round(downloaded * 100 / total_int)))
+                    detail = f"{self._format_mb(downloaded)} / {self._format_mb(total_int)}"
+                now = time.monotonic()
+                if percent != last_report["percent"] or (now - last_report["ts"]) >= 0.3:
+                    last_report["percent"] = -1 if percent is None else percent
+                    last_report["ts"] = now
+                    progress_callback(percent, detail)
+
+            options["progress_hooks"] = [_on_progress]
+        if self.platform == "bilibili":
+            options["proxy"] = ""
         if self.platform:
             cookie_jar = self.session_store.cookie_jar(self.platform)
             if cookie_jar is not None:

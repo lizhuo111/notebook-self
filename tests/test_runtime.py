@@ -225,8 +225,8 @@ def test_worker_threads_use_distinct_worker_ids_and_respect_local_concurrency(tm
 
     names = [name for name, _ in captured_ids]
     worker_ids = [worker_id for _, worker_id in captured_ids]
-    assert set(names) == {"interactive", "general", "transcribe-1", "transcribe-2"}
-    assert len(set(worker_ids)) == len(worker_ids) == 4
+    assert set(names) == {"interactive", "discover", "general", "transcribe-1", "transcribe-2"}
+    assert len(set(worker_ids)) == len(worker_ids) == 5
 
 
 def test_runtime_health_self_heals_after_recovery():

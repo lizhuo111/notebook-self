@@ -16,6 +16,7 @@ interface BloggerTimelineProps {
   onContentType?: (contentType: string) => void;
   onSelect: (contentId: string, viewpointId?: string) => void;
   onLoadMore: () => void;
+  onOpenHistoryRange?: () => void;
 }
 
 function ComparisonHint({ viewpointId, topicLabel, contentId, onSelect }: {
@@ -73,13 +74,22 @@ function ComparisonHint({ viewpointId, topicLabel, contentId, onSelect }: {
   );
 }
 
-export function BloggerTimeline({ source, items, onSelect, ...timelineProps }: BloggerTimelineProps) {
+export function BloggerTimeline({ source, items, onSelect, onOpenHistoryRange, ...timelineProps }: BloggerTimelineProps) {
   return (
     <section data-testid="blogger-timeline" aria-label="博主历史">
       <div className="source-profile">
-        <p className="eyebrow">博主历史</p>
-        <h2>{source.alias || source.name}</h2>
-        <p className="muted">{source.group_name} · {source.platform} · 时间倒序</p>
+        <div className="source-profile-heading">
+          <div>
+            <p className="eyebrow">博主历史</p>
+            <h2>{source.alias || source.name}</h2>
+            <p className="muted">{source.group_name} · {source.platform} · 时间倒序</p>
+          </div>
+          {onOpenHistoryRange && source.syncable !== false && (
+            <button type="button" className="secondary-button" onClick={onOpenHistoryRange}>
+              按时间选段分析历史
+            </button>
+          )}
+        </div>
       </div>
       <ContentTimeline {...timelineProps} items={items} onSelect={onSelect} renderItemExtra={(item) => {
         const predictions = item.viewpoints.filter((viewpoint) => viewpoint.type === "prediction");

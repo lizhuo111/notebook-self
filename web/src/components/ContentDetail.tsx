@@ -36,7 +36,10 @@ function evidenceChoices(content: ContentDetailData): Evidence[] {
 interface ContentDetailProps {
   contentId: string;
   selectedViewpointId?: string;
+  expanded?: boolean;
+  onToggleExpand?: () => void;
   onRead?: (contentId: string, sourceId: string, readAt: string | null) => void;
+  onDeleted?: (contentId: string, sourceId: string, wasUnread: boolean) => void;
   onContentLoaded?: (content: ContentDetailData) => void;
   onJobCreated?: (jobId: string) => void;
   onOpenJobs?: () => void;
@@ -45,7 +48,10 @@ interface ContentDetailProps {
 export function ContentDetail({
   contentId,
   selectedViewpointId,
+  expanded = false,
+  onToggleExpand,
   onRead,
+  onDeleted,
   onContentLoaded,
   onJobCreated,
   onOpenJobs,
@@ -57,7 +63,9 @@ export function ContentDetail({
   const [tab, setTab] = useState<DetailTab>("viewpoints");
   const [activeEvidence, setActiveEvidence] = useState<Evidence | null>(null);
   const [confirming, setConfirming] = useState(false);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [reanalyzing, setReanalyzing] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [revision, setRevision] = useState(0);
   const reload = useCallback(() => setRevision((value) => value + 1), []);
@@ -69,6 +77,7 @@ export function ContentDetail({
     setError(null);
     setReadError(null);
     setConfirming(false);
+    setConfirmingDelete(false);
     setNotice(null);
     setActiveEvidence(null);
     apiClient.getContent(contentId)
@@ -123,6 +132,20 @@ export function ContentDetail({
     }
   }
 
+  async function remove() {
+    setDeleting(true);
+    setError(null);
+    try {
+      const result = await apiClient.deleteContent(contentId);
+      setConfirmingDelete(false);
+      onDeleted?.(result.id, result.source_id, result.was_unread);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "删除条目失败，请稍后重试");
+    } finally {
+      setDeleting(false);
+    }
+  }
+
   if (loading && !content) return <p role="status" className="state-message">正在加载内容详情…</p>;
   if (error && !content) {
     return <div data-testid={`content-detail-${contentId}`}><p role="alert" className="error-message">{error}</p><button type="button" className="secondary-button" onClick={reload}>重新加载详情</button></div>;
@@ -136,12 +159,30 @@ export function ContentDetail({
       <h2>{content.title}</h2>
       <div className="detail-actions">
         {canonicalUrl && <a href={canonicalUrl} target="_blank" rel="noreferrer noopener">打开原始内容</a>}
-        <button type="button" className="secondary-button" onClick={() => setConfirming(true)}>重新分析</button>
+        <button type="button" className="secondary-button" onClick={() => { setConfirming(true); setConfirmingDelete(false); }}>重新分析</button>
         <button type="button" className="text-button" onClick={reload}>刷新详情</button>
+        <button type="button" className="text-button danger-text-button" onClick={() => { setConfirmingDelete(true); setConfirming(false); }}>删除条目</button>
+        {onToggleExpand && (
+          <button
+            type="button"
+            className="text-button detail-expand-toggle"
+            aria-pressed={expanded}
+            onClick={onToggleExpand}
+          >{expanded ? "恢复三栏" : "宽屏阅读观点"}</button>
+        )}
       </div>
       {content.availability !== "available" && <p className="error-message">内容暂不可用：{content.availability_reason ?? "请打开原始链接核实"}</p>}
       {readError && <p role="status" className="form-note">{readError}</p>}
       {error && <p role="alert" className="error-message">{error}</p>}
+      {confirmingDelete && (
+        <div className="confirmation" role="alertdialog" aria-label="确认删除条目">
+          <p>删除后将从资料库移除该条目及其 AI 摘要与观点，并取消关联的未完成任务；后续自动同步不会再次拉回（手动粘贴原链接可重新导入）。</p>
+          <div className="inline-actions">
+            <button type="button" className="primary-button" onClick={() => void remove()} disabled={deleting}>{deleting ? "正在删除…" : "确认删除条目"}</button>
+            <button type="button" className="secondary-button" onClick={() => setConfirmingDelete(false)} disabled={deleting}>取消</button>
+          </div>
+        </div>
+      )}
       {confirming && (
         <div className="confirmation" role="alertdialog" aria-label="确认重新分析">
           <p>重新分析将覆盖当前版本，包括人工修订；当前版本不会保留，但原内容链接和正文／转写不变。</p>

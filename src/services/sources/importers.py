@@ -34,7 +34,15 @@ class MediaImportService:
     ) -> Content:
         adapter = self.registry.for_url(url)
         item = adapter.video(url)
-        content, _ = self.store.store_item(principal, adapter, None, item, utcnow(), asr_provider=asr_provider)
+        content, _ = self.store.store_item(
+            principal,
+            adapter,
+            None,
+            item,
+            utcnow(),
+            asr_provider=asr_provider,
+            restore_deleted=True,
+        )
         return content
 
     def import_article(self, principal: Principal, url: str) -> Content:
@@ -43,7 +51,7 @@ class MediaImportService:
         if not callable(article):
             raise UnsupportedSourceError("该来源不支持单篇文章导入")
         item = article(url)
-        content, _ = self.store.store_item(principal, adapter, None, item, utcnow())
+        content, _ = self.store.store_item(principal, adapter, None, item, utcnow(), restore_deleted=True)
         return content
 
     def import_zhihu_answers(self, principal: Principal, name: str, limit: int = 20) -> ZhihuAnswersImportResult:

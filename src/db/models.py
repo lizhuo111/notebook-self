@@ -98,6 +98,22 @@ class Content(Base):
     library_items: Mapped[list[LibraryItem]] = relationship(back_populates="content", cascade="all, delete-orphan")
 
 
+class IngestionBatch(Base):
+    __tablename__ = "ingestion_batches"
+
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), index=True)
+    subscription_id: Mapped[UUID | None] = mapped_column(ForeignKey("subscriptions.id"), nullable=True, index=True)
+    kind: Mapped[str] = mapped_column(String(30), default="initial")
+    status: Mapped[str] = mapped_column(String(30), default="running", index=True)
+    range_start: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    range_end: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    previous_sync_cursor: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, onupdate=utcnow)
+    finished_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+
+
 class LibraryItem(Base):
     __tablename__ = "library_items"
     __table_args__ = (
@@ -108,8 +124,10 @@ class LibraryItem(Base):
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
     user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), index=True)
     content_id: Mapped[UUID] = mapped_column(ForeignKey("contents.id"), index=True)
+    batch_id: Mapped[UUID | None] = mapped_column(ForeignKey("ingestion_batches.id"), nullable=True, index=True)
     added_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
     read_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    deleted_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True, index=True)
 
     content: Mapped[Content] = relationship(back_populates="library_items")
 
@@ -248,6 +266,7 @@ class Job(Base):
     idempotency_key: Mapped[str] = mapped_column(String(500))
     content_id: Mapped[UUID | None] = mapped_column(ForeignKey("contents.id"), nullable=True, index=True)
     subscription_id: Mapped[UUID | None] = mapped_column(ForeignKey("subscriptions.id"), nullable=True, index=True)
+    batch_id: Mapped[UUID | None] = mapped_column(ForeignKey("ingestion_batches.id"), nullable=True, index=True)
     payload: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     attempt: Mapped[int] = mapped_column(Integer, default=0)
     run_after: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)

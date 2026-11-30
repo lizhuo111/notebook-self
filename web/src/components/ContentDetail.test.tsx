@@ -11,6 +11,7 @@ vi.mock("../api/client", () => ({
   apiClient: {
     getContent: vi.fn(),
     markRead: vi.fn(),
+    deleteContent: vi.fn(),
     reanalyzeContent: vi.fn(),
   },
 }));
@@ -146,5 +147,25 @@ describe("ContentDetail", () => {
 
     expect(await screen.findByRole("alert")).toHaveTextContent("目标内容不存在");
     expect(screen.queryByRole("heading", { name: detail.title })).not.toBeInTheDocument();
+  });
+
+  it("deletes the content after confirmation and notifies parent", async () => {
+    const user = userEvent.setup();
+    const onDeleted = vi.fn();
+    vi.mocked(apiClient.deleteContent).mockResolvedValue({
+      id: detail.id,
+      source_id: detail.source_id,
+      deleted: true,
+      was_unread: false,
+    });
+    render(<ContentDetail contentId={detail.id} onDeleted={onDeleted} />);
+    await screen.findByRole("heading", { name: detail.title });
+
+    await user.click(screen.getByRole("button", { name: "删除条目" }));
+    expect(screen.getByRole("alertdialog", { name: "确认删除条目" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "确认删除条目" }));
+
+    await waitFor(() => expect(apiClient.deleteContent).toHaveBeenCalledWith(detail.id));
+    expect(onDeleted).toHaveBeenCalledWith(detail.id, detail.source_id, false);
   });
 });

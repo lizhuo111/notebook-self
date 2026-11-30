@@ -112,3 +112,29 @@ def test_legacy_summary_composition_uses_validated_analysis():
     client = SimpleNamespace(chat=SimpleNamespace(completions=completions))
 
     assert OpenAIGPTProvider(client=client).summarize("旧版正文") == "经过校验的摘要"
+
+
+@pytest.mark.parametrize(
+    "raw_response",
+    [
+        '```json\n{"summary": "围栏摘要", "viewpoints": []}\n```',
+        'json\n{"summary": "围栏摘要", "viewpoints": []}\n```',
+    ],
+)
+def test_openai_compatible_provider_strips_markdown_json_fences(raw_response):
+    from src.schemas.analysis import AnalysisRequest
+
+    completions = FakeCompletions(raw_response)
+    client = SimpleNamespace(chat=SimpleNamespace(completions=completions))
+    request = AnalysisRequest(
+        title="测试",
+        author="作者",
+        platform="bilibili",
+        published_at=None,
+        document=EvidenceDocument(items=[EvidenceItem(evidence_id="segment:0", text="测试内容")]),
+    )
+
+    result = OpenAICompatibleProvider(client, "claude-sonnet-5-5").analyze(request)
+    assert result.summary == "围栏摘要"
+    assert result.viewpoints == []
+

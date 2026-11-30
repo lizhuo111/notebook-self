@@ -40,7 +40,22 @@ class Scheduler:
                 .where(Subscription.enabled.is_(True))
             ).all()
         jobs = []
+        with self.session_factory() as session:
+            active_discover_by_sub = {
+                job.subscription_id: job
+                for job in session.scalars(
+                    select(Job).where(
+                        Job.kind == "discover",
+                        Job.status.in_(("queued", "running")),
+                        Job.subscription_id.is_not(None),
+                    )
+                ).all()
+            }
         for subscription, user in rows:
+            active_discover = active_discover_by_sub.get(subscription.id)
+            if active_discover is not None:
+                jobs.append(active_discover)
+                continue
             principal = Principal(user_id=user.id, display_name=user.display_name)
             jobs.append(
                 self.job_service.enqueue(

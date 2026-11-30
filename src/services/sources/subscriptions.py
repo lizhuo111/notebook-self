@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from src.adapters.sources.registry import SourceRegistry, UnsupportedSourceError
 from src.db.base import utcnow
-from src.db.models import Content, Job, LibraryItem, Source, Subscription
+from src.db.models import Content, IngestionBatch, Job, LibraryItem, Source, Subscription
 from src.jobs.scheduler import Scheduler
 from src.jobs.service import JobService
 from src.repositories.access import accessible_content_filters
@@ -57,7 +57,7 @@ class SubscriptionService:
         principal: Principal,
         url: str,
         group_name: str = "默认",
-        lookback_days: int = 365,
+        lookback_days: int = 7,
     ) -> Subscription:
         subscription, _ = self.subscribe_with_job(principal, url, group_name, lookback_days=lookback_days)
         return subscription
@@ -68,7 +68,7 @@ class SubscriptionService:
         url: str,
         group_name: str = "默认",
         *,
-        lookback_days: int = 365,
+        lookback_days: int = 7,
     ) -> tuple[Subscription, Job]:
         if lookback_days not in {7, 30, 90, 365}:
             raise ValueError("回溯范围只能是 7、30、90 或 365 天")
@@ -83,6 +83,7 @@ class SubscriptionService:
                 )
             )
             created = subscription is None
+            previous_sync_cursor = None if created else dict(subscription.sync_cursor or {})
             if created:
                 subscription = Subscription(
                     user_id=principal.user_id,
@@ -102,6 +103,18 @@ class SubscriptionService:
                     cursor_state["last_published_at"] = None
                     cursor_state["next_cursor"] = None
             subscription.sync_cursor = cursor_state
+            session.flush()
+            batch: IngestionBatch | None = None
+            if created:
+                batch = IngestionBatch(
+                    user_id=principal.user_id,
+                    subscription_id=subscription.id,
+                    kind="initial",
+                    status="running",
+                    previous_sync_cursor=None,
+                )
+                session.add(batch)
+                session.flush()
             session.commit()
         if created:
             job = self.job_service.enqueue(
@@ -109,6 +122,7 @@ class SubscriptionService:
                 "discover",
                 f"discover:{subscription.id}:initial",
                 subscription_id=subscription.id,
+                batch_id=batch.id if batch is not None else None,
                 payload={"initial": True},
             )
         else:
@@ -127,11 +141,23 @@ class SubscriptionService:
             if active_job is not None:
                 job = active_job
             else:
+                with self.session_factory() as session:
+                    resub_batch = IngestionBatch(
+                        user_id=principal.user_id,
+                        subscription_id=subscription.id,
+                        kind="resubscribe",
+                        status="running",
+                        previous_sync_cursor=previous_sync_cursor,
+                    )
+                    session.add(resub_batch)
+                    session.commit()
+                    resub_batch_id = resub_batch.id
                 job = self.job_service.enqueue(
                     principal,
                     "discover",
                     f"manual-discover:{subscription.id}:resubscribe:{uuid4().hex}",
                     subscription_id=subscription.id,
+                    batch_id=resub_batch_id,
                     payload={"initial": False},
                 )
         return subscription, job

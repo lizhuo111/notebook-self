@@ -14,13 +14,18 @@ interface ViewpointListProps {
   onChanged: () => void;
 }
 
-function ViewpointDetails({ viewpoint, platform, onLocate }: {
+function ViewpointDetails({ viewpoint, platform, onLocate, compact = false }: {
   viewpoint: Viewpoint;
   platform: string;
   onLocate?: (evidence: Evidence) => void;
+  compact?: boolean;
 }) {
+  const [showAllEvidence, setShowAllEvidence] = useState(false);
+  const visibleEvidence = showAllEvidence ? viewpoint.evidence : viewpoint.evidence.slice(0, 1);
+  const hiddenEvidenceCount = Math.max(viewpoint.evidence.length - visibleEvidence.length, 0);
+
   return (
-    <>
+    <div className={compact ? "viewpoint-compact" : "viewpoint-primary"}>
       <div className="entry-labels">
         <span className={`tag ${viewpoint.type === "prediction" ? "prediction" : ""}`}>
           {viewpoint.type === "prediction" ? "未来研判" : "信息解读"}
@@ -39,11 +44,23 @@ function ViewpointDetails({ viewpoint, platform, onLocate }: {
         {viewpoint.conditions.length > 0 && <><dt>成立条件</dt><dd>{viewpoint.conditions.join("；")}</dd></>}
         {viewpoint.uncertainty && <><dt>不确定性</dt><dd>{viewpoint.uncertainty}</dd></>}
       </dl>
-      <h3>观点证据</h3>
-      {viewpoint.evidence.map((evidence) => (
-        <EvidenceLink key={evidence.id} evidence={evidence} platform={platform} onLocate={onLocate} />
-      ))}
-    </>
+      <div className="viewpoint-evidence-block">
+        <h3 className="evidence-heading">原视频／原文证据（{viewpoint.evidence.length}）</h3>
+        {visibleEvidence.map((evidence) => (
+          <EvidenceLink key={evidence.id} evidence={evidence} platform={platform} onLocate={onLocate} />
+        ))}
+        {viewpoint.evidence.length > 1 && (
+          <button
+            type="button"
+            className="text-button evidence-toggle"
+            aria-expanded={showAllEvidence}
+            onClick={() => setShowAllEvidence((value) => !value)}
+          >
+            {showAllEvidence ? "收起其余证据" : `展开其余 ${hiddenEvidenceCount} 条原文证据`}
+          </button>
+        )}
+      </div>
+    </div>
   );
 }
 
@@ -76,14 +93,22 @@ function Comparison({ viewpoint, platform, onLocate }: {
 
   return (
     <div className="detail-comparison">
-      <button type="button" className="text-button" onClick={toggle} aria-expanded={open}>查看前后观点</button>
+      <button type="button" className="text-button comparison-toggle" onClick={toggle} aria-expanded={open}>
+        {open ? "收起前后观点回溯" : "查看前后观点"}
+      </button>
       {open && loading && <p className="muted">正在比对同主题观点…</p>}
       {open && error && <p className="error-message" role="alert">{error}</p>}
       {open && !loading && !error && !comparison && <p className="muted">暂无可比对的前期研判。</p>}
       {open && comparison && (
         <div className="comparison-columns">
-          <section><h3>前期观点</h3><ViewpointDetails viewpoint={comparison.previous} platform={platform} /></section>
-          <section><h3>本期观点</h3><ViewpointDetails viewpoint={comparison.current} platform={platform} onLocate={onLocate} /></section>
+          <section className="comparison-card">
+            <h3>前期观点回溯</h3>
+            <ViewpointDetails viewpoint={comparison.previous} platform={platform} compact />
+          </section>
+          <section className="comparison-card">
+            <h3>本期观点</h3>
+            <ViewpointDetails viewpoint={comparison.current} platform={platform} onLocate={onLocate} compact />
+          </section>
         </div>
       )}
     </div>

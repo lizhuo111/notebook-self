@@ -16,6 +16,7 @@ from src.config import get_settings
 HEADERS = {"User-Agent": "Mozilla/5.0", "Referer": "https://passport.bilibili.com/login"}
 GENERATE_URL = "https://passport.bilibili.com/x/passport-login/web/qrcode/generate"
 POLL_URL = "https://passport.bilibili.com/x/passport-login/web/qrcode/poll"
+FINGER_URL = "https://api.bilibili.com/x/frontend/finger/spi"
 COOKIE_NAMES = ("DedeUserID", "DedeUserID__ckMd5", "SESSDATA", "bili_jct", "refresh_token")
 
 
@@ -90,6 +91,29 @@ class BilibiliQRService:
             raise PlatformAuthError("哔哩哔哩登录服务返回了无法识别的内容")
         return payload
 
+    def _device_cookies(self) -> list[dict]:
+        try:
+            payload = self._get(FINGER_URL)
+        except Exception:
+            return []
+        data = payload.get("data") if isinstance(payload, dict) else None
+        if not isinstance(data, dict):
+            return []
+        result = []
+        for api_key, cookie_name in (("b_3", "buvid3"), ("b_4", "buvid4")):
+            value = data.get(api_key)
+            if isinstance(value, str) and value.strip():
+                result.append({
+                    "name": cookie_name,
+                    "value": value.strip(),
+                    "domain": ".bilibili.com",
+                    "path": "/",
+                    "expires": -1,
+                    "secure": True,
+                    "httpOnly": False,
+                })
+        return result
+
     def _save_cookies(self, cross_domain_url: object) -> None:
         if not isinstance(cross_domain_url, str):
             raise PlatformAuthError("哔哩哔哩登录响应缺少会话信息")
@@ -110,4 +134,8 @@ class BilibiliQRService:
                 })
         if not any(cookie["name"] == "SESSDATA" for cookie in cookies):
             raise PlatformAuthError("哔哩哔哩登录响应缺少有效会话")
+        existing_names = {cookie["name"] for cookie in cookies}
+        for device_cookie in self._device_cookies():
+            if device_cookie["name"] not in existing_names:
+                cookies.append(device_cookie)
         self.store.save("bilibili", cookies)

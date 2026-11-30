@@ -19,7 +19,7 @@ describe("SourceManager", () => {
     await user.type(screen.getByLabelText("分组"), "宏观");
     await user.click(screen.getByRole("button", { name: "关注博主" }));
 
-    expect(subscribe).toHaveBeenCalledWith("https://youtube.com/@macro", "宏观", 365);
+    expect(subscribe).toHaveBeenCalledWith("https://youtube.com/@macro", "宏观", 7);
     expect(await screen.findByRole("status")).toHaveTextContent("发现任务已排队");
   });
 
@@ -80,7 +80,7 @@ describe("SourceManager", () => {
     await user.type(screen.getByLabelText("博主主页链接"), "https://www.zhihu.com/org/macro-observer");
     await user.click(screen.getByRole("button", { name: "关注博主" }));
 
-    expect(subscribe).toHaveBeenCalledWith("https://www.zhihu.com/org/macro-observer", "默认", 365);
+    expect(subscribe).toHaveBeenCalledWith("https://www.zhihu.com/org/macro-observer", "默认", 7);
     expect(await screen.findByRole("status")).toHaveTextContent("发现任务已排队");
   });
 
@@ -109,9 +109,52 @@ describe("SourceManager", () => {
       />,
     );
 
-    expect(screen.getByText("历史导入")).toBeInTheDocument();
+    expect(screen.getAllByText("历史导入").length).toBeGreaterThanOrEqual(1);
     expect(screen.queryByRole("button", { name: "同步 历史导入" })).not.toBeInTheDocument();
     expect(screen.getByText(/不支持自动同步/)).toBeInTheDocument();
     expect(screen.queryByText("单篇公众号")).not.toBeInTheDocument();
+  });
+
+  it("organizes sources hierarchically by group and only shows detail for the clicked source", async () => {
+    const user = userEvent.setup();
+    const secondSource = {
+      ...source,
+      source_id: "source-2",
+      subscription_id: "subscription-2",
+      platform: "bilibili",
+      name: "暴风影音",
+      alias: null,
+      group_name: "产业",
+      enabled: false,
+      last_error: "上次同步超时",
+    };
+
+    render(
+      <SourceManager
+        sources={[source, secondSource]}
+        initialMode="manage"
+        onClose={vi.fn()}
+        onChanged={vi.fn()}
+      />,
+    );
+
+    // Only the first selected source's edit form is visible initially, not a wall of forms.
+    expect(screen.getByRole("button", { name: "保存 宏观观察站" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "保存 暴风影音" })).not.toBeInTheDocument();
+
+    // Clicking the second source in the left group tree switches the right detail pane.
+    await user.click(screen.getByRole("button", { name: /暴风影音/ }));
+    expect(screen.getByRole("button", { name: "保存 暴风影音" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "保存 宏观观察站" })).not.toBeInTheDocument();
+    expect(screen.getByText("上次同步超时")).toBeInTheDocument();
+
+    // Clicking "+ 关注新博主" switches the right pane to the add form.
+    await user.click(screen.getByRole("button", { name: "+ 关注新博主" }));
+    expect(screen.getByLabelText("博主主页链接")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "保存 暴风影音" })).not.toBeInTheDocument();
+
+    // Collapsing a group hides its children cleanly.
+    await user.click(screen.getByRole("button", { name: /产业/, expanded: true }));
+    expect(screen.queryByRole("button", { name: /暴风影音/ })).not.toBeInTheDocument();
   });
 });

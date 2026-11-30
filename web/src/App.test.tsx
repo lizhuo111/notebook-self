@@ -50,6 +50,28 @@ beforeEach(() => {
     if (String(input).endsWith("/setup")) {
       return new Response(JSON.stringify(setupStatus), { status: 200 });
     }
+    if (String(input).endsWith("/jobs/summary")) {
+      return new Response(JSON.stringify({
+        running: 0,
+        queued: 0,
+        active: 0,
+        succeeded: 0,
+        failed: 0,
+        cancelled: 0,
+        total: 0,
+        completed: 0,
+        progress_percent: 0,
+        wave_total: 0,
+        wave_completed: 0,
+        wave_succeeded: 0,
+        wave_failed: 0,
+        wave_active: 0,
+        wave_progress_percent: 0,
+        active_batches: 0,
+        stages: [],
+        active_jobs: [],
+      }), { status: 200 });
+    }
     if (String(input).endsWith("/contents/content-1/read")) {
       return new Response(JSON.stringify({ id: "content-1", read_at: "2026-11-26T03:00:00Z" }), { status: 200 });
     }

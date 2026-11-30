@@ -245,3 +245,31 @@ def test_scheduled_brief_waits_for_active_pipeline_while_manual_refresh_runs_imm
     assert claimed_scheduled.id == scheduled_brief.id
 
 
+def test_scheduler_skips_enqueuing_duplicate_discover_when_initial_discover_is_active(
+    session_factory, job_service, principal, frozen_now
+):
+    with session_factory() as session:
+        source = Source(platform="bilibili", external_id="123", canonical_url="https://space.bilibili.com/123", name="UP")
+        session.add(source)
+        session.flush()
+        subscription = Subscription(user_id=principal.user_id, source_id=source.id, enabled=True)
+        session.add(subscription)
+        session.commit()
+        sub_id = subscription.id
+    initial = job_service.enqueue(
+        principal,
+        "discover",
+        f"discover:{sub_id}:initial",
+        subscription_id=sub_id,
+        payload={"initial": True},
+        run_after=frozen_now,
+    )
+
+    due = Scheduler(session_factory, job_service=job_service).enqueue_due(frozen_now)
+
+    assert due[0].id == initial.id
+    with session_factory() as session:
+        assert session.query(Job).filter_by(kind="discover", subscription_id=sub_id).count() == 1
+
+
+

@@ -8,16 +8,18 @@ import { BloggerTimeline } from "../components/BloggerTimeline";
 import { ContentDetail } from "../components/ContentDetail";
 import { ContentTimeline } from "../components/ContentTimeline";
 import { DailyBrief } from "../components/DailyBrief";
+import { HistoryRangeDialog } from "../components/HistoryRangeDialog";
 import { ImportDialog } from "../components/ImportDialog";
 import { Icon } from "../components/Icon";
 import { JobCenter } from "../components/JobCenter";
 import { ServiceStatus } from "../components/ServiceStatus";
 import { SetupPanel } from "../components/SetupPanel";
-import { SourceManager } from "../components/SourceManager";
+import { SourceManager, type SourceManagerMode } from "../components/SourceManager";
 import { SourceSidebar } from "../components/SourceSidebar";
 import { TopicExplorer } from "../components/TopicExplorer";
 import { useBrief } from "../hooks/useBrief";
 import { useContents } from "../hooks/useContents";
+import { useQueueSummary } from "../hooks/useQueueSummary";
 import { workspacePath } from "../routes";
 
 export function WorkspacePage() {
@@ -39,12 +41,15 @@ export function WorkspacePage() {
     }
   }, [briefState.brief?.timezone, briefTimezone]);
   const contentState = useContents(sourceId);
+  const queueState = useQueueSummary();
   const [navigationOpen, setNavigationOpen] = useState(false);
   const [detailOpen, setDetailOpen] = useState(false);
-  const [managerOpen, setManagerOpen] = useState(false);
+  const [detailExpanded, setDetailExpanded] = useState(false);
+  const [managerMode, setManagerMode] = useState<SourceManagerMode | null>(null);
   const [importOpen, setImportOpen] = useState(false);
   const [setupOpen, setSetupOpen] = useState(false);
   const [jobsOpen, setJobsOpen] = useState(false);
+  const [historyRangeOpen, setHistoryRangeOpen] = useState(false);
   const [timelineMode, setTimelineMode] = useState<"contents" | "topics">("contents");
   const selectedSource = sources.find((source) => source.source_id === sourceId);
   const selectedViewpointId = searchParams.get("viewpoint") ?? undefined;
@@ -52,6 +57,14 @@ export function WorkspacePage() {
     contentState.markItemRead(readContentId, readAt);
     decrementUnread(readSourceId);
   }, [contentState.markItemRead, decrementUnread]);
+
+  const onDeleted = useCallback((deletedContentId: string, deletedSourceId: string, wasUnread: boolean) => {
+    contentState.removeItem(deletedContentId);
+    if (wasUnread) decrementUnread(deletedSourceId);
+    navigate(workspacePath(sourceId), { replace: true });
+    setDetailOpen(false);
+    setDetailExpanded(false);
+  }, [contentState.removeItem, decrementUnread, navigate, sourceId]);
 
   useEffect(() => appEvents.on("jobs-settled", () => {
     reload();
@@ -101,7 +114,15 @@ export function WorkspacePage() {
               }}
               aria-expanded={jobsOpen}
               aria-controls="content-detail"
-            ><Icon name="tasks" /><span>任务中心</span></button>
+            >
+              <Icon name="tasks" />
+              <span>任务中心</span>
+              {(queueState.summary?.active ?? 0) > 0 && (
+                <span className="nav-queue-badge" aria-label={`当前 ${queueState.summary?.active} 项后台任务`}>
+                  {queueState.summary?.active}
+                </span>
+              )}
+            </button>
             <button
               type="button" className="text-button navigation-toggle"
               aria-expanded={navigationOpen} aria-controls="source-navigation"
@@ -114,23 +135,27 @@ export function WorkspacePage() {
             ><Icon name="book" /><span>观点详情</span></button>
           </div>
           <div className="header-primary-actions">
-            <button type="button" className="secondary-button add-source-button" onClick={() => setManagerOpen(true)}><Icon name="folder" /><span>添加来源</span></button>
+            <button type="button" className="secondary-button add-source-button" onClick={() => setManagerMode("add")}><Icon name="folder" /><span>添加来源</span></button>
             <button type="button" className="primary-button import-button" onClick={() => setImportOpen(true)}><Icon name="import" /><span>导入内容</span></button>
           </div>
         </div>
       </header>
-      <div className="workspace-grid">
+      <div className={`workspace-grid ${detailExpanded && contentId && !jobsOpen ? "detail-expanded" : ""}`}>
         <aside id="source-navigation" className={`source-pane ${navigationOpen ? "pane-open" : ""}`} aria-label="来源导航">
           <SourceSidebar
             sources={sources} selectedSourceId={sourceId} loading={sourcesLoading}
             error={sourcesError} onSelect={selectSource} onRetry={reload}
           />
-          <button type="button" className="text-button manage-sources" onClick={() => setManagerOpen(true)}>管理来源与分组</button>
+          <button type="button" className="text-button manage-sources" onClick={() => setManagerMode("manage")}>管理来源与分组</button>
         </aside>
         <main className="timeline-pane">
           {sourceId && selectedSource ? (
             <BloggerTimeline
-              {...contentState} source={selectedSource} selectedId={contentId} onSelect={selectContent}
+              {...contentState}
+              source={selectedSource}
+              selectedId={contentId}
+              onSelect={selectContent}
+              onOpenHistoryRange={() => setHistoryRangeOpen(true)}
             />
           ) : sourceId ? (
             <section data-testid="blogger-timeline" aria-label="博主历史">
@@ -172,7 +197,10 @@ export function WorkspacePage() {
             <ContentDetail
               contentId={contentId}
               selectedViewpointId={selectedViewpointId}
+              expanded={detailExpanded}
+              onToggleExpand={() => setDetailExpanded((value) => !value)}
               onRead={onRead}
+              onDeleted={onDeleted}
               onContentLoaded={contentState.patchItem}
               onOpenJobs={() => setJobsOpen(true)}
             />
@@ -188,14 +216,37 @@ export function WorkspacePage() {
         </aside>
       </div>
       <footer className="app-footer">AI 归纳仅供研究，不代表事实结论或投资建议。</footer>
-      {managerOpen && <SourceManager sources={sources} onClose={() => setManagerOpen(false)} onChanged={reload} />}
+      {managerMode !== null && (
+        <SourceManager
+          sources={sources}
+          initialMode={managerMode}
+          onClose={() => setManagerMode(null)}
+          onChanged={() => {
+            reload();
+            queueState.reload();
+          }}
+        />
+      )}
       {setupOpen && <SetupPanel onClose={() => setSetupOpen(false)} />}
+      {historyRangeOpen && selectedSource && (
+        <HistoryRangeDialog
+          source={selectedSource}
+          onClose={() => setHistoryRangeOpen(false)}
+          onShowJobs={showJobs}
+          onQueued={() => {
+            reload();
+            contentState.reload();
+            queueState.reload();
+          }}
+        />
+      )}
       {importOpen && <ImportDialog
         onClose={() => setImportOpen(false)}
         onShowJobs={showJobs}
         onImported={() => {
           reload();
           contentState.reload();
+          queueState.reload();
         }}
       />}
     </div>

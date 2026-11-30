@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from uuid import UUID
 
 from sqlalchemy.orm import Session, sessionmaker
@@ -10,7 +10,7 @@ from src.db.models import Content, Job, Subscription
 from src.db.session import get_default_session_factory
 from src.jobs.service import JobService
 from src.schemas.auth import Principal
-from src.schemas.sources import SourceView
+from src.schemas.sources import RangeAnalyzeResponse, RangePreviewResponse, SourceView
 from src.services.sources.discovery import DiscoveryService
 from src.services.sources.importers import MediaImportService
 from src.services.sources.store import (
@@ -44,7 +44,7 @@ class SourceService:
         principal: Principal,
         url: str,
         group_name: str = "默认",
-        lookback_days: int = 365,
+        lookback_days: int = 7,
     ) -> Subscription:
         return self.subscriptions.subscribe(principal, url, group_name, lookback_days=lookback_days)
 
@@ -54,7 +54,7 @@ class SourceService:
         url: str,
         group_name: str = "默认",
         *,
-        lookback_days: int = 365,
+        lookback_days: int = 7,
     ) -> tuple[Subscription, Job]:
         return self.subscriptions.subscribe_with_job(principal, url, group_name, lookback_days=lookback_days)
 
@@ -73,8 +73,54 @@ class SourceService:
     def import_zhihu_answers(self, principal: Principal, name: str, limit: int = 20) -> ZhihuAnswersImportResult:
         return self.importers.import_zhihu_answers(principal, name, limit=limit)
 
-    def discover_subscription(self, subscription_id: UUID, now: datetime) -> DiscoveryResult:
-        return self.discovery.discover_subscription(subscription_id, now)
+    def discover_subscription(
+        self,
+        subscription_id: UUID,
+        now: datetime,
+        *,
+        batch_id: UUID | None = None,
+    ) -> DiscoveryResult:
+        return self.discovery.discover_subscription(subscription_id, now, batch_id=batch_id)
+
+    def preview_range(
+        self,
+        principal: Principal,
+        source_id: UUID,
+        start_date: date,
+        end_date: date,
+        *,
+        limit: int = 60,
+        timezone_name: str | None = None,
+    ) -> RangePreviewResponse:
+        return self.discovery.preview_range(
+            principal,
+            source_id,
+            start_date,
+            end_date,
+            limit=limit,
+            timezone_name=timezone_name,
+        )
+
+    def analyze_range(
+        self,
+        principal: Principal,
+        source_id: UUID,
+        start_date: date,
+        end_date: date,
+        *,
+        selected_urls: list[str] | None = None,
+        asr_provider: str | None = None,
+        timezone_name: str | None = None,
+    ) -> RangeAnalyzeResponse:
+        return self.discovery.analyze_range(
+            principal,
+            source_id,
+            start_date,
+            end_date,
+            selected_urls=selected_urls,
+            asr_provider=asr_provider,
+            timezone_name=timezone_name,
+        )
 
     def list_sources(self, principal: Principal) -> list[SourceView]:
         return self.subscriptions.list_sources(principal)

@@ -7,10 +7,14 @@ import type {
   ContentFilters,
   ContentPage,
   ImportedContent,
+  IngestionBatch,
   Job,
   JobStatus,
   PlatformAuthStatus,
   PlatformName,
+  QueueSummary,
+  RangeAnalyzeResponse,
+  RangePreviewResponse,
   SetupProbeResult,
   SetupProbeTarget,
   SetupStatus,
@@ -114,7 +118,18 @@ export const apiClient = {
   getBrief: (date: string) => apiRequest<Brief>(`/briefs/${encodeURIComponent(date)}`),
   refreshBrief: (date: string) => post<Job>(`/briefs/${encodeURIComponent(date)}/refresh`),
   listJobs: (status?: JobStatus) => apiRequest<Job[]>(`/jobs${status ? `?status=${status}` : ""}`),
+  getQueueSummary: () => apiRequest<QueueSummary>("/jobs/summary"),
   getJob: (jobId: string) => apiRequest<Job>(`/jobs/${encodeURIComponent(jobId)}`),
+  listBatches: (limit = 20) => apiRequest<IngestionBatch[]>(`/batches?limit=${limit}`),
+  stopBatch: async (batchId: string, options: { rollback?: boolean; force?: boolean } = {}) => {
+    const result = await post<IngestionBatch>(`/batches/${encodeURIComponent(batchId)}/stop`, {
+      rollback: Boolean(options.rollback),
+      force: Boolean(options.force),
+    });
+    appEvents.emit("jobs-settled", { completedCount: 1 });
+    if (options.rollback) appEvents.emit("brief-invalidated", {});
+    return result;
+  },
   getComparison: (viewpointId: string) =>
     apiRequest<ViewpointComparison | null>(`/viewpoints/${encodeURIComponent(viewpointId)}/comparison`),
   listTopics: (limit?: number) =>
@@ -137,6 +152,14 @@ export const apiClient = {
   },
   markRead: (contentId: string) =>
     post<{ id: string; read_at: string | null }>(`/contents/${encodeURIComponent(contentId)}/read`, {}),
+  deleteContent: async (contentId: string) => {
+    const result = await apiRequest<{ id: string; source_id: string; deleted: boolean; was_unread: boolean }>(
+      `/contents/${encodeURIComponent(contentId)}`,
+      { method: "DELETE" },
+    );
+    appEvents.emit("brief-invalidated", { contentId });
+    return result;
+  },
   updateViewpoint: async (viewpointId: string, update: ViewpointUpdate) => {
     const updated = await apiRequest<import("./types").Viewpoint>(`/viewpoints/${encodeURIComponent(viewpointId)}`, {
       method: "PATCH",
@@ -149,7 +172,8 @@ export const apiClient = {
   reanalyzeContent: (contentId: string, force: boolean) =>
     post<Pick<Job, "id" | "kind" | "status">>(`/contents/${encodeURIComponent(contentId)}/reanalyze`, { force }),
   retryJob: (jobId: string) => post<Job>(`/jobs/${encodeURIComponent(jobId)}/retry`, {}),
-  subscribeSource: (url: string, groupName: string, lookbackDays = 365) =>
+  dismissJob: (jobId: string) => post<void>(`/jobs/${encodeURIComponent(jobId)}/dismiss`, {}),
+  subscribeSource: (url: string, groupName: string, lookbackDays = 7) =>
     post<{ source_id: string; subscription_id: string; discovery_job_id: string }>("/sources", {
       url,
       group_name: groupName,
@@ -163,6 +187,25 @@ export const apiClient = {
     }),
   syncSubscription: (subscriptionId: string) =>
     post<Pick<Job, "id" | "kind" | "status">>(`/subscriptions/${encodeURIComponent(subscriptionId)}/sync`, {}),
+  previewSourceHistory: (sourceId: string, startDate: string, endDate: string, limit = 60) =>
+    post<RangePreviewResponse>(`/sources/${encodeURIComponent(sourceId)}/history/preview`, {
+      start_date: startDate,
+      end_date: endDate,
+      limit,
+    }),
+  analyzeSourceHistory: (
+    sourceId: string,
+    startDate: string,
+    endDate: string,
+    selectedUrls?: string[],
+    asrProvider?: ASRProvider,
+  ) =>
+    post<RangeAnalyzeResponse>(`/sources/${encodeURIComponent(sourceId)}/history/analyze`, {
+      start_date: startDate,
+      end_date: endDate,
+      ...(selectedUrls ? { selected_urls: selectedUrls } : {}),
+      ...(asrProvider ? { asr_provider: asrProvider } : {}),
+    }),
   importVideo: (url: string, provider?: ASRProvider) =>
     post<import("./types").VideoImportedContent>("/imports/video", {
       url,

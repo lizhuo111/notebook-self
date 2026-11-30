@@ -75,6 +75,15 @@ def get_content(
     return service.get_detail(principal, content_id)
 
 
+@router.delete("/contents/{content_id}")
+def delete_content(
+    content_id: UUID,
+    principal: Principal = Depends(get_current_principal),
+    service: ContentQueryService = Depends(get_content_query_service),
+):
+    return service.delete_content(principal, content_id)
+
+
 @router.post("/contents/{content_id}/read")
 def mark_read(
     content_id: UUID,

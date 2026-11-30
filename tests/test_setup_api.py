@@ -114,7 +114,7 @@ def test_setup_api_reports_ready_local_asr_without_exposing_secrets(tmp_path):
 def test_setup_api_reports_missing_local_dependencies_and_actionable_recommendations(tmp_path):
     powershell = tmp_path / "powershell.exe"
     powershell.write_bytes(b"test powershell")
-    settings = Settings(funasr_root=tmp_path / "missing-asr", openai_api_key="   ")
+    settings = Settings(_env_file=None, funasr_root=tmp_path / "missing-asr", openai_api_key="   ")
     client = make_client(SetupService(settings, command_finder=lambda _: str(powershell)))
 
     response = client.get("/api/v1/setup")
@@ -213,6 +213,7 @@ def test_cloud_default_does_not_require_unused_local_runtime(tmp_path):
 
 def test_cloud_default_without_credentials_reports_only_relevant_recommendations(tmp_path):
     settings = Settings(
+        _env_file=None,
         funasr_root=tmp_path / "not-installed",
         asr_provider="openai",
         openai_api_key=None,

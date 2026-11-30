@@ -16,6 +16,7 @@ from src.adapters.storage.local import LocalMediaStore
 from src.config import Settings, get_settings
 from src.db.models import Job, User
 from src.db.session import make_session_factory
+from src.jobs.progress import JobProgressTracker
 from src.jobs.scheduler import Scheduler
 from src.jobs.service import JobService
 from src.jobs.types import JobHandler
@@ -28,6 +29,7 @@ from src.schemas.analysis import AnalysisProvider
 from src.schemas.auth import Principal
 from src.schemas.briefs import BriefProvider
 from src.services.analysis import AnalysisService
+from src.services.batches import BatchService
 from src.services.bilibili_qr import BilibiliQRService
 from src.services.briefs import BriefService
 from src.services.content_queries import ContentQueryService
@@ -52,6 +54,7 @@ class ApplicationServices:
     viewpoint_service: ViewpointService
     content_query_service: ContentQueryService
     brief_service: BriefService
+    batch_service: BatchService
     media_service: MediaService
     transcription_service: TranscriptionService
     setup_service: SetupService
@@ -60,6 +63,7 @@ class ApplicationServices:
     scheduler: Scheduler
     worker: Worker
     handlers: dict[str, JobHandler]
+    progress_tracker: JobProgressTracker = field(default_factory=JobProgressTracker)
     health: RuntimeHealth = field(default_factory=RuntimeHealth)
     engine: Engine | None = None
 
@@ -113,8 +117,9 @@ def build_services(
         settings=settings,
     )
     viewpoints = ViewpointService(session_factory, analysis, timezone_name=settings.timezone)
+    progress_tracker = JobProgressTracker()
     store = media_store or LocalMediaStore(settings.media_dir)
-    media = MediaService(session_factory, resolved_registry, store, jobs)
+    media = MediaService(session_factory, resolved_registry, store, jobs, progress_tracker=progress_tracker)
     transcription = TranscriptionService(
         session_factory,
         store,
@@ -122,8 +127,10 @@ def build_services(
         jobs,
         settings.cleanup_media_after_transcribe,
         media,
+        progress_tracker=progress_tracker,
     )
     briefs = BriefService(session_factory, brief_provider, jobs, settings.timezone, settings=settings)
+    batches = BatchService(session_factory, media, timezone_name=settings.timezone)
     setup_service = SetupService(settings)
     platform_auth_service = PlatformAuthService(session_store)
     bilibili_qr_service = BilibiliQRService(session_store)
@@ -131,14 +138,15 @@ def build_services(
     def discover(job: Job) -> None:
         if job.subscription_id is None:
             raise ValueError("发现任务缺少 subscription_id")
-        sources.discover_subscription(job.subscription_id, datetime.now().astimezone())
+        progress_tracker.update(job.id, phase="discovering", label="正在获取视频列表", percent=None)
+        sources.discover_subscription(job.subscription_id, datetime.now().astimezone(), batch_id=job.batch_id)
 
     handlers: dict[str, JobHandler] = {
         "discover": discover,
         "download": DownloadHandler(media),
         "transcribe": TranscribeHandler(transcription),
-        "analyze": AnalyzeHandler(analysis),
-        "brief": BriefHandler(briefs),
+        "analyze": AnalyzeHandler(analysis, progress_tracker),
+        "brief": BriefHandler(briefs, progress_tracker),
     }
     return ApplicationServices(
         settings=settings,
@@ -148,8 +156,14 @@ def build_services(
         import_service=imports,
         analysis_service=analysis,
         viewpoint_service=viewpoints,
-        content_query_service=ContentQueryService(session_factory, jobs, viewpoints),
+        content_query_service=ContentQueryService(
+            session_factory,
+            jobs,
+            viewpoints,
+            progress_tracker=progress_tracker,
+        ),
         brief_service=briefs,
+        batch_service=batches,
         media_service=media,
         transcription_service=transcription,
         setup_service=setup_service,
@@ -162,7 +176,12 @@ def build_services(
             hour=settings.scheduler_hour,
             minute=settings.scheduler_minute,
         ),
-        worker=Worker(jobs, heartbeat_interval=settings.job_heartbeat_seconds),
+        worker=Worker(
+            jobs,
+            heartbeat_interval=settings.job_heartbeat_seconds,
+            progress_tracker=progress_tracker,
+        ),
         handlers=handlers,
+        progress_tracker=progress_tracker,
         engine=owned_engine,
     )

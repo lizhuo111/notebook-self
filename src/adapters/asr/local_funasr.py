@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 import locale
 import os
 import re
 import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Thread
+from types import SimpleNamespace
 from typing import Protocol
 
 from src.adapters.asr.base import ASRError, TranscriptResult, TranscriptSegmentInput
@@ -14,6 +17,7 @@ from src.config import get_settings
 
 
 TIMING = re.compile(r"(\d+:\d{2}:\d{2}[,.]\d{3})\s+-->\s+(\d+:\d{2}:\d{2}[,.]\d{3})(?:\s+.*)?")
+VAD_SEGMENTS_RE = re.compile(r"\[vad\]\s+(\d+)\s+segments")
 
 
 def _cli_path(path: Path) -> str:
@@ -153,9 +157,89 @@ class LocalFunASRProvider:
             return exe
         return self.root / "runtime/llama-funasr-cli"
 
-    def transcribe(self, audio_path: Path, *, language: str | None = None) -> TranscriptResult:
+    @staticmethod
+    def _wav_duration_ms(wav_path: Path) -> int:
+        try:
+            size = wav_path.stat().st_size
+        except OSError:
+            return 0
+        # 16 kHz * 16-bit (2 bytes) * mono = 32 bytes/ms after 44-byte WAV header.
+        return max(0, int((size - 44) / 32))
+
+    @staticmethod
+    def _run_streaming(
+        command: list[str],
+        *,
+        wav_duration_ms: int,
+        progress_callback: Callable[[str, str, int | None, str | None], None],
+        popen_factory=subprocess.Popen,
+    ) -> SimpleNamespace:
+        process = popen_factory(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        stdout_chunks: list[bytes] = []
+        stderr_chunks: list[bytes] = []
+        state: dict[str, int] = {"total_segments": 0, "seen_segments": 0, "last_percent": -1}
+
+        def _read_stdout() -> None:
+            assert process.stdout is not None
+            for raw_line in iter(process.stdout.readline, b""):
+                stdout_chunks.append(raw_line)
+                line = raw_line.decode("utf-8", errors="ignore").strip()
+                match = TIMING.fullmatch(line)
+                if match is None:
+                    continue
+                state["seen_segments"] += 1
+                try:
+                    end_ms = _milliseconds(match.group(2))
+                except ASRError:
+                    continue
+                percent: int | None = None
+                if wav_duration_ms > 0:
+                    percent = min(99, max(1, round(end_ms * 100 / wav_duration_ms)))
+                elif state["total_segments"] > 0:
+                    percent = min(99, max(1, round(state["seen_segments"] * 100 / state["total_segments"])))
+                if percent is not None and percent != state["last_percent"]:
+                    state["last_percent"] = percent
+                    detail = (
+                        f"已转录 {state['seen_segments']}/{state['total_segments']} 段"
+                        if state["total_segments"] > 0
+                        else None
+                    )
+                    progress_callback("transcribing", "正在转录", percent, detail)
+
+        def _read_stderr() -> None:
+            assert process.stderr is not None
+            for raw_line in iter(process.stderr.readline, b""):
+                stderr_chunks.append(raw_line)
+                line = raw_line.decode("utf-8", errors="ignore")
+                vad_match = VAD_SEGMENTS_RE.search(line)
+                if vad_match is not None:
+                    state["total_segments"] = int(vad_match.group(1))
+
+        out_thread = Thread(target=_read_stdout, daemon=True)
+        err_thread = Thread(target=_read_stderr, daemon=True)
+        out_thread.start()
+        err_thread.start()
+        returncode = process.wait()
+        out_thread.join()
+        err_thread.join()
+        return SimpleNamespace(
+            returncode=returncode,
+            stdout=b"".join(stdout_chunks),
+            stderr=b"".join(stderr_chunks),
+        )
+
+    def transcribe(
+        self,
+        audio_path: Path,
+        *,
+        language: str | None = None,
+        progress_callback: Callable[[str, str, int | None, str | None], None] | None = None,
+    ) -> TranscriptResult:
         with TemporaryDirectory(prefix="insights-funasr-") as directory:
+            if progress_callback is not None:
+                progress_callback("extracting_audio", "正在提取音频", None, None)
             wav_path = self.extractor.extract(audio_path, Path(directory) / "audio.wav")
+            wav_duration_ms = self._wav_duration_ms(wav_path)
             command = [
                 _cli_path(self._runtime_executable()),
                 "--enc",
@@ -168,18 +252,31 @@ class LocalFunASRProvider:
                 _cli_path(wav_path),
                 "--srt",
             ]
+            if progress_callback is not None:
+                progress_callback("transcribing", "等待转录引擎", None, None)
             with self._lock:
+                if progress_callback is not None:
+                    progress_callback("transcribing", "正在转录", None, None)
                 try:
-                    completed = self.runner(
-                        command,
-                        capture_output=True,
-                        check=False,
-                    )
+                    if progress_callback is not None and self.runner is subprocess.run:
+                        completed = self._run_streaming(
+                            command,
+                            wav_duration_ms=wav_duration_ms,
+                            progress_callback=progress_callback,
+                        )
+                    else:
+                        completed = self.runner(
+                            command,
+                            capture_output=True,
+                            check=False,
+                        )
                 except OSError as error:
                     raise ASRError("无法启动本地 FunASR，请检查运行程序和 GGUF 模型路径") from error
         if completed.returncode != 0:
             diagnostics = _decode_diagnostics(completed.stderr) or _decode_diagnostics(completed.stdout)
             raise ASRError(f"FunASR 转写失败：{diagnostics.strip()[:1000]}")
+        if progress_callback is not None:
+            progress_callback("transcribing", "正在转录", 100, None)
         result = parse_srt(_decode_srt(completed.stdout))
         return TranscriptResult(
             text=result.text,

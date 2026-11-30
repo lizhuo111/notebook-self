@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import date, datetime
 from typing import Literal
 from uuid import UUID
 
@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 class SourceSubscribeRequest(BaseModel):
     url: str = Field(min_length=1)
     group_name: str = "默认"
-    lookback_days: Literal[7, 30, 90, 365] = 365
+    lookback_days: Literal[7, 30, 90, 365] = 7
 
 
 class SubscriptionPatch(BaseModel):
@@ -54,3 +54,42 @@ class SourceView(BaseModel):
     last_synced_at: datetime | None
     subscribed: bool = True
     syncable: bool = True
+
+
+class RangePreviewRequest(BaseModel):
+    start_date: date
+    end_date: date
+    limit: int = Field(default=60, ge=1, le=100)
+
+
+class RangeCandidateItem(BaseModel):
+    external_id: str
+    canonical_url: str
+    title: str
+    published_at: datetime | None
+    duration_ms: int | None
+    content_type: str
+    availability: str
+    already_in_library: bool
+    already_analyzed: bool
+
+
+class RangePreviewResponse(BaseModel):
+    source_id: UUID
+    start_date: date
+    end_date: date
+    items: list[RangeCandidateItem]
+    total_duration_ms: int
+
+
+class RangeAnalyzeRequest(BaseModel):
+    start_date: date
+    end_date: date
+    selected_urls: list[str] | None = None
+    asr_provider: Literal["local", "openai"] | None = None
+
+
+class RangeAnalyzeResponse(BaseModel):
+    batch_id: UUID
+    queued_count: int
+    skipped_count: int

@@ -3,7 +3,7 @@ from __future__ import annotations
 import hashlib
 from dataclasses import dataclass, field
 from datetime import datetime
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session, sessionmaker
@@ -139,7 +139,15 @@ class SourceContentStore:
         return content
 
     @staticmethod
-    def ensure_library_item(session: Session, principal: Principal, content: Content, now: datetime) -> None:
+    def ensure_library_item(
+        session: Session,
+        principal: Principal,
+        content: Content,
+        now: datetime,
+        *,
+        restore_deleted: bool = False,
+        batch_id: UUID | None = None,
+    ) -> tuple[LibraryItem, bool]:
         membership = session.scalar(
             select(LibraryItem).where(
                 LibraryItem.user_id == principal.user_id,
@@ -147,7 +155,23 @@ class SourceContentStore:
             )
         )
         if membership is None:
-            session.add(LibraryItem(user_id=principal.user_id, content_id=content.id, added_at=now))
+            membership = LibraryItem(
+                user_id=principal.user_id,
+                content_id=content.id,
+                batch_id=batch_id,
+                added_at=now,
+            )
+            session.add(membership)
+            return membership, False
+        if membership.deleted_at is not None:
+            if not restore_deleted:
+                return membership, True
+            membership.deleted_at = None
+            membership.added_at = now
+            membership.read_at = None
+            if batch_id is not None:
+                membership.batch_id = batch_id
+        return membership, False
 
     def store_item(
         self,
@@ -158,6 +182,8 @@ class SourceContentStore:
         now: datetime,
         *,
         asr_provider: str | None = None,
+        restore_deleted: bool = False,
+        batch_id: UUID | None = None,
     ) -> tuple[Content, Job | None]:
         with self.session_factory() as session:
             if source is None:
@@ -165,15 +191,38 @@ class SourceContentStore:
                 source = self.get_or_create_source(session, profile)
             else:
                 source = session.get(Source, source.id)
+                resolved_name = item.metadata.get("channel")
+                if source is not None and resolved_name and source.name == source.external_id:
+                    source.name = str(resolved_name)
+                if source is not None and item.metadata.get("channel_avatar_url") and not source.avatar_url:
+                    source.avatar_url = item.metadata["channel_avatar_url"]
             content = self.upsert_content(session, source, item, now)
-            self.ensure_library_item(session, principal, content, now)
+            _, skipped_deleted = self.ensure_library_item(
+                session,
+                principal,
+                content,
+                now,
+                restore_deleted=restore_deleted,
+                batch_id=batch_id,
+            )
             session.commit()
+        if skipped_deleted:
+            return content, None
         job = None
         if content.availability == "available":
             kind = "analyze" if content.content_type == "article" else "download"
             idempotency_key = f"{kind}:{content.id}"
             payload = {"asr_provider": asr_provider} if kind == "download" and asr_provider is not None else None
-            if kind == "download" and asr_provider is not None:
+            with self.session_factory() as session:
+                existing_default = session.scalar(
+                    select(Job).where(
+                        Job.user_id == principal.user_id,
+                        Job.idempotency_key == idempotency_key,
+                    )
+                )
+            if restore_deleted and existing_default is not None and existing_default.status in {"cancelled", "succeeded", "failed"}:
+                idempotency_key = f"{kind}:{content.id}:restore:{uuid4().hex}"
+            elif kind == "download" and asr_provider is not None:
                 with self.session_factory() as session:
                     active_download = session.scalar(
                         select(Job)
@@ -186,12 +235,6 @@ class SourceContentStore:
                         .order_by(Job.created_at.desc())
                         .limit(1)
                     )
-                    existing_default = session.scalar(
-                        select(Job).where(
-                            Job.user_id == principal.user_id,
-                            Job.idempotency_key == idempotency_key,
-                        )
-                    )
                 if active_download is not None:
                     if active_download.payload.get("asr_provider") != asr_provider:
                         with self.session_factory() as session:
@@ -203,11 +246,14 @@ class SourceContentStore:
                     return content, active_download
                 if existing_default is not None and existing_default.payload.get("asr_provider") != asr_provider:
                     idempotency_key = f"download:{content.id}:{asr_provider}:{uuid4().hex}"
+            elif existing_default is not None and existing_default.status == "cancelled":
+                idempotency_key = f"{kind}:{content.id}:{uuid4().hex}"
             job = self.job_service.enqueue(
                 principal,
                 kind,
                 idempotency_key,
                 content_id=content.id,
+                batch_id=batch_id,
                 payload=payload,
             )
         return content, job

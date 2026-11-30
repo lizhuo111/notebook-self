@@ -16,6 +16,7 @@ def accessible_source_filter(user_id: UUID):
 def accessible_content_filters(user_id: UUID):
     return (
         LibraryItem.user_id == user_id,
+        LibraryItem.deleted_at.is_(None),
         or_(Content.visibility == "public", Content.owner_user_id == user_id),
         accessible_source_filter(user_id),
     )

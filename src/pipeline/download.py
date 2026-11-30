@@ -13,4 +13,6 @@ class DownloadHandler:
             job.content_id,
             job.user_id,
             asr_provider=job.payload.get("asr_provider"),
+            batch_id=job.batch_id,
+            job_id=job.id,
         )

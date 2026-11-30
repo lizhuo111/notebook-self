@@ -246,14 +246,16 @@ export interface BilibiliQRStatus {
   session?: PlatformAuthStatus;
 }
 
-export type JobStatus = "queued" | "running" | "failed" | "succeeded";
+export type JobStatus = "queued" | "running" | "failed" | "succeeded" | "cancelled";
 
 export interface Job {
   id: string;
   kind: string;
   status: JobStatus;
+  queue_position?: number | null;
   content_id: string | null;
   subscription_id: string | null;
+  batch_id?: string | null;
   payload: Record<string, unknown>;
   attempt: number;
   run_after: string;
@@ -263,6 +265,124 @@ export interface Job {
   updated_at: string;
   content_title?: string | null;
   source_name?: string | null;
+}
+
+export interface QueueStageSummary {
+  kind: string;
+  running: number;
+  queued: number;
+  succeeded: number;
+  failed: number;
+  cancelled: number;
+}
+
+export interface QueueItem {
+  id: string;
+  kind: string;
+  status: JobStatus;
+  queue_position?: number | null;
+  content_id: string | null;
+  content_title?: string | null;
+  source_name?: string | null;
+  batch_id?: string | null;
+  attempt: number;
+  run_after: string;
+  last_error?: string | null;
+  last_failed_at?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface QueueTask {
+  job_id: string;
+  kind: string;
+  status: "running" | "queued" | "failed";
+  title: string;
+  source_name?: string | null;
+  content_id: string | null;
+  batch_id?: string | null;
+  stage_label: string;
+  progress_percent: number | null;
+  progress_detail?: string | null;
+  queue_position?: number | null;
+  retry_backoff?: boolean;
+  run_after: string;
+  last_error?: string | null;
+  updated_at: string;
+}
+
+export interface QueueSummary {
+  running: number;
+  queued: number;
+  active: number;
+  succeeded: number;
+  failed: number;
+  cancelled: number;
+  total: number;
+  completed: number;
+  progress_percent: number;
+  wave_total: number;
+  wave_completed: number;
+  wave_succeeded: number;
+  wave_failed: number;
+  wave_active: number;
+  wave_progress_percent: number;
+  active_batches: number;
+  stages: QueueStageSummary[];
+  active_jobs: QueueItem[];
+  tasks?: QueueTask[];
+}
+
+export type BatchStatus = "running" | "completed" | "stopped" | "rolled_back";
+
+export interface IngestionBatch {
+  id: string;
+  subscription_id: string | null;
+  source_id: string | null;
+  source_name: string | null;
+  kind: string;
+  status: BatchStatus;
+  range_start: string | null;
+  range_end: string | null;
+  total_jobs: number;
+  queued_jobs?: number;
+  running_jobs?: number;
+  active_jobs: number;
+  succeeded_jobs: number;
+  failed_jobs: number;
+  cancelled_jobs: number;
+  item_count: number;
+  analyzed_item_count?: number;
+  edited_viewpoint_count: number;
+  progress_percent?: number;
+  created_at: string;
+  finished_at: string | null;
+}
+
+export interface RangeCandidateItem {
+  external_id: string;
+  canonical_url: string;
+  title: string;
+  published_at: string | null;
+  duration_ms: number | null;
+  content_type: string;
+  availability: string;
+  already_in_library: boolean;
+  already_analyzed: boolean;
+}
+
+export interface RangePreviewResponse {
+  source_id: string;
+  start_date: string;
+  end_date: string;
+  items: RangeCandidateItem[];
+  total_duration_ms: number;
+}
+
+export interface RangeAnalyzeResponse {
+  batch_id: string;
+  queued_count: number;
+  skipped_count: number;
 }
 
 export interface ImportedContent {
