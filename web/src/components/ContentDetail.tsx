@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 
 import { apiClient } from "../api/client";
-import type { ContentDetail as ContentDetailData, Evidence } from "../api/types";
+import type { ContentDetail as ContentDetailData, Evidence, Viewpoint } from "../api/types";
 import { safeExternalUrl } from "../utils/sourceLinks";
 import { TranscriptView } from "./TranscriptView";
 import { ViewpointList } from "./ViewpointList";
@@ -36,6 +36,9 @@ function evidenceChoices(content: ContentDetailData): Evidence[] {
 interface ContentDetailProps {
   contentId: string;
   selectedViewpointId?: string;
+  contextTopicId?: string;
+  contextTopicName?: string;
+  refreshKey?: number;
   expanded?: boolean;
   onToggleExpand?: () => void;
   onRead?: (contentId: string, sourceId: string, readAt: string | null) => void;
@@ -43,11 +46,15 @@ interface ContentDetailProps {
   onContentLoaded?: (content: ContentDetailData) => void;
   onJobCreated?: (jobId: string) => void;
   onOpenJobs?: () => void;
+  onAssignViewpointTopic?: (viewpoint: Viewpoint) => void;
 }
 
 export function ContentDetail({
   contentId,
   selectedViewpointId,
+  contextTopicId,
+  contextTopicName,
+  refreshKey = 0,
   expanded = false,
   onToggleExpand,
   onRead,
@@ -55,6 +62,7 @@ export function ContentDetail({
   onContentLoaded,
   onJobCreated,
   onOpenJobs,
+  onAssignViewpointTopic,
 }: ContentDetailProps) {
   const [content, setContent] = useState<ContentDetailData | null>(null);
   const [loading, setLoading] = useState(true);
@@ -104,7 +112,7 @@ export function ContentDetail({
       })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [contentId, revision, onRead, onContentLoaded]);
+  }, [contentId, revision, refreshKey, onRead, onContentLoaded]);
 
   useEffect(() => {
     if (!selectedViewpointId) return;
@@ -185,7 +193,7 @@ export function ContentDetail({
       )}
       {confirming && (
         <div className="confirmation" role="alertdialog" aria-label="确认重新分析">
-          <p>重新分析将覆盖当前版本，包括人工修订；当前版本不会保留，但原内容链接和正文／转写不变。</p>
+          <p>重新分析将覆盖当前版本，包括人工修订与手动议题归属；当前版本不会保留，但原内容链接和正文／转写不变。</p>
           <div className="inline-actions">
             <button type="button" className="primary-button" onClick={reanalyze} disabled={reanalyzing}>{reanalyzing ? "正在加入任务…" : "确认覆盖并重新分析"}</button>
             <button type="button" className="secondary-button" onClick={() => setConfirming(false)} disabled={reanalyzing}>保留当前版本</button>
@@ -220,8 +228,11 @@ export function ContentDetail({
             availableEvidence={evidenceChoices(content)}
             platform={content.platform}
             selectedViewpointId={selectedViewpointId}
+            contextTopicId={contextTopicId}
+            contextTopicName={contextTopicName}
             onLocate={locate}
             onChanged={reload}
+            onAssignViewpointTopic={onAssignViewpointTopic}
           />
         )}
         {tab === "summary" && (

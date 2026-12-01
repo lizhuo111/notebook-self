@@ -180,7 +180,8 @@ describe("apiClient", () => {
   });
 
   it("calls research topics, timeline, synthesis, pool, and assignment endpoints", async () => {
-    const fetcher = vi.fn(async () => new Response(JSON.stringify({}), { status: 200 }));
+    const fetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
+      new Response(JSON.stringify({}), { status: 200 }));
     vi.stubGlobal("fetch", fetcher);
 
     await apiClient.listResearchTopics();

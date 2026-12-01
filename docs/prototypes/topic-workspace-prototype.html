@@ -1,0 +1,1519 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>政经观点 · 紧凑时间轴 & 议题研究台原型 v2</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    font-family: var(--font-sans, Inter, "PingFang SC", "Microsoft YaHei", sans-serif);
+    color: var(--foreground, #e8e6e1);
+    font-size: 13px;
+    line-height: 1.45;
+    -webkit-font-smoothing: antialiased;
+  }
+  button, input, select { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+
+  .proto-app {
+    width: 100%;
+    border: 1px solid var(--border, rgba(255,255,255,0.12));
+    border-radius: var(--radius, 12px);
+    background: var(--card, #18181b);
+    overflow: hidden;
+    position: relative;
+  }
+
+  /* Topbar */
+  .topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 9px 14px;
+    border-bottom: 1px solid var(--border, rgba(255,255,255,0.12));
+    background: var(--popover, var(--card, #1f1f23));
+    flex-wrap: wrap;
+  }
+  .topbar-left, .topbar-right { display: flex; align-items: center; gap: 8px; }
+  .brand { display: flex; align-items: center; gap: 7px; font-weight: 700; font-size: 13.5px; }
+  .brand-dot {
+    width: 23px; height: 23px; border-radius: 6px;
+    background: var(--primary, #d97757); color: var(--primary-foreground, #fff);
+    display: grid; place-items: center; font-size: 11.5px; font-weight: 800;
+  }
+  .mode-tabs {
+    display: inline-flex; padding: 3px; border-radius: 8px;
+    background: var(--secondary, rgba(255,255,255,0.06));
+    border: 1px solid var(--border, rgba(255,255,255,0.1)); gap: 2px;
+  }
+  .mode-tab {
+    border: 0; background: transparent; padding: 4px 11px; border-radius: 6px;
+    font-size: 12px; font-weight: 600; color: var(--muted-foreground, #9ca3af);
+    display: inline-flex; align-items: center; gap: 5px; transition: all 0.14s;
+  }
+  .mode-tab.active {
+    background: var(--card, #18181b); color: var(--foreground, #fff);
+    box-shadow: 0 1px 3px rgba(0,0,0,0.18);
+  }
+  .pill-num {
+    font-size: 10px; padding: 0 5px; border-radius: 99px;
+    background: var(--accent-surface, rgba(217,119,87,0.16));
+    color: var(--primary, #d97757);
+  }
+
+  .btn {
+    border: 1px solid var(--border, rgba(255,255,255,0.14));
+    background: var(--secondary, rgba(255,255,255,0.06));
+    padding: 4px 9px; border-radius: 7px; font-size: 12px; font-weight: 550;
+    display: inline-flex; align-items: center; gap: 5px; transition: all 0.13s;
+  }
+  .btn:hover { background: var(--accent-surface, rgba(255,255,255,0.12)); }
+  .btn-primary {
+    border-color: transparent; background: var(--primary, #d97757); color: var(--primary-foreground, #fff);
+  }
+  .btn-primary:hover { filter: brightness(1.07); background: var(--primary, #d97757); }
+  .btn-ghost { border-color: transparent; background: transparent; color: var(--muted-foreground, #9ca3af); padding: 4px 7px; }
+  .btn-ghost:hover { background: var(--secondary, rgba(255,255,255,0.08)); color: var(--foreground, #fff); }
+
+  /* Layout */
+  .workspace {
+    display: grid;
+    grid-template-columns: 180px minmax(0, 1fr);
+    height: 618px;
+    position: relative;
+  }
+  @media (min-width: 980px) {
+    .workspace.with-drawer { grid-template-columns: 180px minmax(0, 1fr) 340px; }
+  }
+
+  /* Rail */
+  .rail {
+    border-right: 1px solid var(--border, rgba(255,255,255,0.1));
+    background: var(--secondary, rgba(255,255,255,0.02));
+    padding: 10px 8px; display: flex; flex-direction: column; gap: 4px; overflow-y: auto;
+  }
+  .rail-section-head {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 6px 6px 3px; font-size: 11px; font-weight: 700; color: var(--muted-foreground, #9ca3af);
+  }
+  .rail-add-btn {
+    border: 1px solid var(--border, rgba(255,255,255,0.14)); background: var(--card, #18181b);
+    border-radius: 6px; padding: 2px 6px; font-size: 11px; font-weight: 600;
+  }
+  .rail-add-btn:hover { border-color: var(--primary, #d97757); color: var(--primary, #d97757); }
+  .nav-item-wrap { display: flex; align-items: center; gap: 2px; }
+  .nav-item {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    width: 100%; text-align: left; border: 1px solid transparent; background: transparent;
+    padding: 6px 8px; border-radius: 7px; font-size: 12.5px; transition: all 0.12s;
+  }
+  .nav-item:hover { background: var(--card, rgba(255,255,255,0.05)); }
+  .nav-item.active {
+    background: var(--accent-surface, rgba(217,119,87,0.15));
+    border-color: var(--accent, rgba(217,119,87,0.4)); font-weight: 650;
+  }
+  .nav-item-main { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1; }
+  .nav-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .nav-count { font-size: 11px; color: var(--muted-foreground, #9ca3af); flex-shrink: 0; }
+  .nav-del {
+    opacity: 0; border: 0; background: transparent; color: var(--muted-foreground, #9ca3af);
+    padding: 3px 5px; border-radius: 5px; font-size: 11px; flex-shrink: 0;
+  }
+  .nav-item-wrap:hover .nav-del, .nav-item-wrap:focus-within .nav-del { opacity: 1; }
+  .nav-del:hover { color: var(--destructive, #ef4444); background: var(--destructive-surface, rgba(239,68,68,0.14)); }
+  .rail-divider { height: 1px; background: var(--border, rgba(255,255,255,0.1)); margin: 4px; }
+  .rail-tip {
+    margin-top: auto; padding: 8px; border-radius: 8px;
+    border: 1px dashed var(--border, rgba(255,255,255,0.12));
+    font-size: 11px; color: var(--muted-foreground, #9ca3af); line-height: 1.45;
+  }
+
+  /* Center Pane */
+  .main-pane {
+    padding: 12px 15px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; min-width: 0;
+  }
+  .pane-header {
+    display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  }
+  .pane-eyebrow {
+    font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em;
+    color: var(--primary, #d97757); margin-bottom: 1px;
+  }
+  .pane-title { margin: 0; font-size: 16px; font-weight: 700; letter-spacing: -0.02em; }
+  .pane-desc { margin: 2px 0 0; font-size: 11.5px; color: var(--muted-foreground, #9ca3af); }
+
+  .toolbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  .toolbar-left { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .search-box {
+    flex: 1; min-width: 150px; padding: 5px 9px; border-radius: 7px;
+    border: 1px solid var(--border, rgba(255,255,255,0.14));
+    background: var(--secondary, rgba(255,255,255,0.04)); font-size: 12px; outline: none;
+  }
+  .search-box:focus { border-color: var(--primary, #d97757); }
+  .chip-group { display: inline-flex; gap: 4px; flex-wrap: wrap; }
+  .chip {
+    border: 1px solid var(--border, rgba(255,255,255,0.13)); background: transparent;
+    padding: 3px 8px; border-radius: 99px; font-size: 11px; color: var(--muted-foreground, #9ca3af);
+  }
+  .chip:hover { color: var(--foreground, #fff); }
+  .chip.active {
+    background: var(--accent-surface, rgba(217,119,87,0.16));
+    border-color: var(--primary, #d97757); color: var(--foreground, #fff); font-weight: 600;
+  }
+
+  /* === COMPACT VERTICAL TIMELINE (FORM 1) === */
+  .tl-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+    padding-top: 2px;
+  }
+  .tl-month-divider {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 4px 0 6px;
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--muted-foreground, #9ca3af);
+  }
+  .tl-month-divider::after {
+    content: "";
+    flex: 1;
+    height: 1px;
+    background: var(--border, rgba(255,255,255,0.09));
+  }
+  .tl-date-group {
+    display: grid;
+    grid-template-columns: 46px 18px minmax(0, 1fr);
+    align-items: stretch;
+  }
+  .tl-date-label {
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: 11px;
+    font-weight: 650;
+    color: var(--muted-foreground, #9ca3af);
+    padding-top: 10px;
+    text-align: right;
+    padding-right: 4px;
+    user-select: none;
+  }
+  .tl-rail-col {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+  }
+  .tl-rail-col::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 1.5px;
+    background: var(--border, rgba(255,255,255,0.14));
+  }
+  .tl-date-group:first-of-type .tl-rail-col::before { top: 14px; }
+  .tl-date-group:last-of-type .tl-rail-col::before { bottom: calc(100% - 16px); }
+  .tl-dot {
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    margin-top: 13px;
+    position: relative;
+    z-index: 2;
+    border: 2px solid var(--card, #18181b);
+    box-shadow: 0 0 0 1.5px currentColor;
+  }
+  .tl-nodes {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    padding: 3px 0 9px 6px;
+    min-width: 0;
+  }
+
+  /* Ultra-compact Video Node Card (1 Video = 1 Node) */
+  .tl-node {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 11px;
+    border: 1px solid var(--border, rgba(255,255,255,0.1));
+    border-radius: 9px;
+    background: var(--popover, rgba(255,255,255,0.025));
+    cursor: pointer;
+    transition: border-color 0.13s, background 0.13s, transform 0.1s;
+    min-width: 0;
+  }
+  .tl-node:hover {
+    border-color: var(--primary, #d97757);
+    background: var(--accent-surface, rgba(217,119,87,0.06));
+  }
+  .tl-node.selected {
+    border-color: var(--primary, #d97757);
+    background: var(--accent-surface, rgba(217,119,87,0.13));
+  }
+  .tl-node-main {
+    min-width: 0;
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .tl-headline-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+  .tl-headline {
+    font-size: 13px;
+    font-weight: 650;
+    color: var(--foreground, #fff);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .tl-sub {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+    color: var(--muted-foreground, #9ca3af);
+    min-width: 0;
+  }
+  .tl-video-ref {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+  }
+  .tl-blogger-badge {
+    font-weight: 650;
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .blogger-mini-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    display: inline-block;
+  }
+  .tl-node-right {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-shrink: 0;
+  }
+
+  /* Tags */
+  .tag {
+    font-size: 10.5px; padding: 1.5px 6px; border-radius: 5px;
+    background: var(--secondary, rgba(255,255,255,0.07));
+    color: var(--muted-foreground, #a1a1aa);
+    display: inline-flex; align-items: center; gap: 3px; white-space: nowrap;
+  }
+  .tag.pred {
+    background: var(--warning-surface, rgba(245,158,11,0.16));
+    color: var(--warning, #f59e0b); font-weight: 650;
+  }
+  .tag.topic-tag {
+    background: var(--accent-surface, rgba(217,119,87,0.18));
+    color: var(--primary, #d97757); font-weight: 600;
+  }
+  .tag.status-pending {
+    background: var(--secondary, rgba(255,255,255,0.08));
+    color: var(--info, #60a5fa);
+  }
+  .tag-x { border: 0; background: transparent; padding: 0 1px; font-size: 11px; color: inherit; opacity: 0.7; }
+  .tag-x:hover { opacity: 1; }
+  .ts-pill {
+    font-family: var(--font-mono, ui-monospace, monospace); font-size: 10.5px;
+    padding: 1px 6px; border-radius: 5px; background: var(--card, rgba(0,0,0,0.22));
+    color: var(--primary, #d97757); border: 1px solid var(--border, rgba(255,255,255,0.09));
+    flex-shrink: 0;
+  }
+  .assign-btn {
+    border: 1px dashed var(--border, rgba(255,255,255,0.22)); background: transparent;
+    padding: 2px 7px; border-radius: 6px; font-size: 11px; color: var(--muted-foreground, #a1a1aa);
+    white-space: nowrap;
+  }
+  .assign-btn:hover { border-color: var(--primary, #d97757); color: var(--primary, #d97757); }
+
+  /* AI Synthesis Banner */
+  .ai-synthesis {
+    border: 1px solid var(--primary, #d97757);
+    background: var(--accent-surface, rgba(217,119,87,0.1));
+    border-radius: 9px; padding: 9px 12px; display: flex; flex-direction: column; gap: 5px;
+  }
+  .ai-synthesis-head {
+    display: flex; align-items: center; justify-content: space-between;
+    font-size: 11.5px; font-weight: 700; color: var(--primary, #d97757);
+  }
+  .ai-synthesis ul { margin: 0; padding-left: 16px; font-size: 11.5px; display: flex; flex-direction: column; gap: 3px; }
+  .ai-note { font-size: 10.5px; color: var(--muted-foreground, #9ca3af); }
+
+  /* Blogger Grouped Compact View */
+  .blogger-section {
+    border: 1px solid var(--border, rgba(255,255,255,0.1));
+    border-radius: 9px;
+    padding: 9px 10px;
+    background: var(--secondary, rgba(255,255,255,0.015));
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .blogger-section-head {
+    display: flex; align-items: center; justify-content: space-between;
+    font-weight: 700; font-size: 12.5px; padding-bottom: 5px;
+    border-bottom: 1px solid var(--border, rgba(255,255,255,0.08));
+  }
+
+  /* Avatar & Badges */
+  .avatar {
+    width: 20px; height: 20px; border-radius: 5px;
+    display: grid; place-items: center; font-size: 10.5px; font-weight: 700; flex-shrink: 0;
+  }
+  .unread-badge {
+    font-size: 10px; font-weight: 700; padding: 1px 5px; border-radius: 99px;
+    background: var(--primary, #d97757); color: var(--primary-foreground, #fff);
+  }
+
+  /* Detail Drawer */
+  .detail-drawer {
+    position: absolute; top: 0; right: 0; bottom: 0;
+    width: min(390px, 88%);
+    background: var(--card, #18181b);
+    border-left: 1px solid var(--border, rgba(255,255,255,0.16));
+    box-shadow: -14px 0 36px rgba(0,0,0,0.42);
+    z-index: 25; display: flex; flex-direction: column; overflow: hidden;
+  }
+  @media (min-width: 980px) {
+    .detail-drawer { position: static; width: auto; box-shadow: none; }
+  }
+  .drawer-head {
+    padding: 11px 13px; border-bottom: 1px solid var(--border, rgba(255,255,255,0.1));
+    display: flex; align-items: flex-start; justify-content: space-between; gap: 8px;
+  }
+  .drawer-tabs {
+    display: flex; gap: 4px; padding: 6px 13px 0;
+    border-bottom: 1px solid var(--border, rgba(255,255,255,0.09));
+  }
+  .drawer-tab {
+    border: 0; border-bottom: 2px solid transparent; background: transparent;
+    padding: 5px 8px 6px; font-size: 12px; color: var(--muted-foreground, #9ca3af);
+  }
+  .drawer-tab.active { color: var(--primary, #d97757); border-bottom-color: var(--primary, #d97757); font-weight: 650; }
+  .drawer-body {
+    padding: 11px 13px; overflow-y: auto; display: flex; flex-direction: column; gap: 9px; flex: 1;
+  }
+  .detail-vp-card {
+    border: 1px solid var(--border, rgba(255,255,255,0.1));
+    border-radius: 8px; padding: 9px 10px;
+    background: var(--popover, rgba(255,255,255,0.025));
+    display: flex; flex-direction: column; gap: 5px;
+  }
+  .detail-vp-card.in-topic { border-left: 3px solid var(--primary, #d97757); }
+  .detail-vp-title { font-size: 12.5px; font-weight: 650; color: var(--foreground, #fff); }
+  .detail-vp-stmt { margin: 0; font-size: 12px; line-height: 1.55; color: var(--foreground, #d4d4d8); }
+  .detail-vp-rat { margin: 0; font-size: 11.5px; color: var(--muted-foreground, #a1a1aa); }
+  .vp-quote {
+    padding: 5px 8px; border-left: 2px solid var(--primary, #d97757);
+    background: var(--secondary, rgba(255,255,255,0.04)); border-radius: 0 5px 5px 0;
+    font-size: 11px; color: var(--muted-foreground, #a1a1aa);
+    display: flex; align-items: baseline; justify-content: space-between; gap: 8px;
+  }
+  .transcript-seg {
+    padding: 7px 9px; border-radius: 7px; border: 1px solid var(--border, rgba(255,255,255,0.08)); font-size: 12px;
+  }
+  .transcript-seg.highlight {
+    border-color: var(--primary, #d97757); background: var(--accent-surface, rgba(217,119,87,0.15));
+  }
+  .section-mini-label {
+    font-size: 10.5px; font-weight: 700; color: var(--muted-foreground, #9ca3af);
+    letter-spacing: 0.04em; margin-top: 2px;
+  }
+
+  /* Modal & Toast */
+  .modal-backdrop {
+    position: absolute; inset: 0; background: rgba(0,0,0,0.55); z-index: 40;
+    display: grid; place-items: center; padding: 16px;
+  }
+  .modal {
+    width: min(360px, 100%); background: var(--card, #1c1c21);
+    border: 1px solid var(--border, rgba(255,255,255,0.16));
+    border-radius: 11px; padding: 14px; display: flex; flex-direction: column; gap: 9px;
+    box-shadow: 0 18px 40px rgba(0,0,0,0.45);
+  }
+  .modal h3 { margin: 0; font-size: 14.5px; }
+  .field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
+  .field input {
+    padding: 6px 9px; border-radius: 7px; border: 1px solid var(--border, rgba(255,255,255,0.16));
+    background: var(--secondary, rgba(255,255,255,0.05)); outline: none;
+  }
+  .field input:focus { border-color: var(--primary, #d97757); }
+  .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 2px; }
+  .check-row {
+    display: flex; align-items: center; justify-content: space-between; padding: 6px 9px;
+    border-radius: 7px; border: 1px solid var(--border, rgba(255,255,255,0.1)); cursor: pointer; font-size: 12px;
+  }
+  .check-row:hover { border-color: var(--primary, #d97757); }
+  .toast {
+    position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%);
+    background: var(--foreground, #fff); color: var(--background, #111);
+    padding: 5px 12px; border-radius: 99px; font-size: 11.5px; font-weight: 600;
+    z-index: 50; box-shadow: 0 8px 22px rgba(0,0,0,0.3); pointer-events: none;
+  }
+  .empty-box {
+    text-align: center; padding: 24px 14px; border: 1px dashed var(--border, rgba(255,255,255,0.14));
+    border-radius: 9px; color: var(--muted-foreground, #9ca3af); font-size: 12px;
+  }
+</style>
+</head>
+<body>
+<div class="proto-app" id="app"></div>
+
+<script>
+const BLOGGER_COLORS = {
+  "b-siwen": "var(--chart-1, #d97757)",
+  "b-soda": "var(--chart-2, #38bdf8)",
+  "b-ted": "var(--chart-3, #34d399)"
+};
+
+const BLOGGERS = [
+  { id: "b-siwen", name: "斯温实验室", platform: "B站", group: "宏观与A股", unread: 2 },
+  { id: "b-soda", name: "尖峰苏打cfz", platform: "B站", group: "地缘与商业", unread: 1 },
+  { id: "b-ted", name: "TED", platform: "YouTube", group: "综合前沿", unread: 0 }
+];
+
+const INITIAL_TOPICS = [
+  {
+    id: "t-liquidity",
+    name: "A股流动性与稳市政策",
+    hint: "融资融券、央行流动性投放、非银通道、国常会信号、成交放量与估值",
+    aiSummary: [
+      "【演变主线 11/26 → 11/30】斯温实验室连续 6 期视频构建了完整逻辑链：央行净投放只进银行间(11/26) → 国常会盘中发声才扭转风险偏好(11/27) → 央行研究非银流动性通道(11/28) → 融资保证金降至80%落地组合拳(11/30)。",
+      "【关键边界】11/28 与 11/30 反复提醒：放量本身不指示方向、4000 亿理论增量不是确定买盘，杠杆从 1x 升至 1.25x 同步放大回撤风险。"
+    ]
+  },
+  {
+    id: "t-demand",
+    name: "国内内需与宏观政策",
+    hint: "CF40 认知困境、广义财政、降息空间、公共投资效率与预防性储蓄",
+    aiSummary: [
+      "【同视频双视角】11/28 期中，CF40 主张靠公共投资恢复名义 GDP 带动消费[14:51]；斯温实验室本人则明确反驳，认为基建边际拉动已下降，主张大幅下调广普政策利率[23:38]。"
+    ]
+  },
+  {
+    id: "t-latam",
+    name: "新兴市场与政治周期",
+    hint: "巴西/南美左右翼循环、后发工业化、选民行为",
+    aiSummary: [
+      "【核心归因】尖峰苏打cfz 认为南美左右翼反复拆台使经济归零，长期动荡已内化为社会短视文化与民粹选举[05:06]。"
+    ]
+  }
+];
+
+const CONTENTS = [
+  {
+    id: "c-margin",
+    bloggerId: "b-siwen",
+    bloggerName: "斯温实验室",
+    platform: "B站",
+    title: "融资保证金降到80%",
+    date: "2026-11-30",
+    month: "2026-11",
+    dayLabel: "11/30",
+    status: "ready",
+    coreTakeaway: "保证金降至 80%，理论打开 4000 亿增量空间但非确定买盘",
+    summary: "解释融资保证金比例从 100% 降至 80% 的机制：杠杆由 1 倍升至 1.25 倍，理论上打开近 4000 亿元增量空间，与互换便利、回购计划和国常会信号共同构成稳市组合拳，但不是确定买盘。",
+    transcript: [
+      { ts: "00:00", text: "保证金比例100%意思是借100万，你得先押100万，比例80%借100万，只要押80万，门槛低了。理论上能带来近4,000亿增量资金。" },
+      { ts: "01:06", text: "杠杆从一倍升到1.25倍，不是凭空印钱，也不是牛市保证，属于逆周期调节。" },
+      { ts: "01:18", text: "这次调整不是孤立的，而是与第三批互换便利、中长期资金净买入、回购计划和国常会稳市信号共同构成组合拳。" },
+      { ts: "01:42", text: "融资是借钱炒股，杠杆放大收益的同时也放大亏损，判断错了甚至面临强制平仓。" }
+    ]
+  },
+  {
+    id: "c-cf40",
+    bloggerId: "b-siwen",
+    bloggerName: "斯温实验室",
+    platform: "B站",
+    title: "「CF40」：决策层对扩大内需政策的认知困境",
+    date: "2026-11-28",
+    month: "2026-11",
+    dayLabel: "11/28",
+    status: "ready",
+    coreTakeaway: "内需陷入负循环需强力打破，但基建边际效率已降应大幅降息",
+    summary: "拆解 CF40 研报《扩大内需的七个认知困境》，并加入讲述者本人的反驳视角：认同打破负循环需政府强力介入，但质疑公共投资的边际效率，主张大幅下调广普利率。",
+    transcript: [
+      { ts: "00:31", text: "内需不足是因为各个经济主体陷入了支出、收入、信贷之间的自我放大的负循环，必须由政府部门优先大幅增加开支。" },
+      { ts: "14:51", text: "CF40认为通过公共投资纠正市场失灵，帮助恢复名义GDP增长，进而支撑居民可支配收入和消费。" },
+      { ts: "16:32", text: "我不同意这一点，投资对于经济增长的边际拉动作用已经大幅削弱，该修的路桥都修完了，应侧重存量更新。" },
+      { ts: "23:38", text: "我一直认为我们应该大幅的降低广普的政策利率，只有实际利率降到自然利率之下，才能扭转储蓄趋势。" }
+    ]
+  },
+  {
+    id: "c-nbank",
+    bloggerId: "b-siwen",
+    bloggerName: "斯温实验室",
+    platform: "B站",
+    title: "要给券商送钱？读懂央行报告中的暗语",
+    date: "2026-11-28",
+    month: "2026-11",
+    dayLabel: "11/28",
+    status: "ready",
+    coreTakeaway: "央行研究非银流动性通道属稳市工具箱托底，仍在研究阶段",
+    summary: "围绕央行《中国金融稳定报告2026》中“研究向非银机构提供流动性”的表述，拆解非银流动性通道的触发条件与工具箱定位。",
+    transcript: [
+      { ts: "00:00", text: "报告提出研究向非银机构提供流动性，非银指券商、基金、保险等资本市场主要玩家。" },
+      { ts: "01:12", text: "文中用的是特定情景、机制性安排、研究建立，说明还在研究阶段，不是随时撒钱。" },
+      { ts: "01:35", text: "它不是直接给机构送钱，而是为市场关键环节准备周转通道，是一套工具箱里的一件。" }
+    ]
+  },
+  {
+    id: "c-volume",
+    bloggerId: "b-siwen",
+    bloggerName: "斯温实验室",
+    platform: "B站",
+    title: "放量涨停，是主力抢筹吗？",
+    date: "2026-11-28",
+    month: "2026-11",
+    dayLabel: "11/28",
+    status: "ready",
+    coreTakeaway: "放量与换手只反映买卖分歧，不直接指示方向需看高低位结构",
+    summary: "辨析放量、换手率、量比等量价指标：它们只反映交易活跃与分歧，低位和高位放量含义可能截然相反。",
+    transcript: [
+      { ts: "00:45", text: "放量、换手率、量比只反映交易活跃和买卖分歧，本身并不直接指示上涨或下跌方向。" },
+      { ts: "02:20", text: "判断放量性质必须结合股价所处的位置和结构，低位放量和高位放量含义可能完全相反。" }
+    ]
+  },
+  {
+    id: "c-rally",
+    bloggerId: "b-siwen",
+    bloggerName: "斯温实验室",
+    platform: "B站",
+    title: "暴涨打脸",
+    date: "2026-11-27",
+    month: "2026-11",
+    dayLabel: "11/27",
+    status: "ready",
+    coreTakeaway: "国常会盘中释放稳市信号扭转预期，资金从红利转向国产算力",
+    summary: "复盘沪指两天内从跌破 3500 到暴涨收复 3600 的行情：钱没变多，变的是国常会盘中释放稳市信号后市场敢不敢买，资金从红利防守转向国产算力与半导体进攻。",
+    transcript: [
+      { ts: "00:30", text: "央行净投放4,010亿，A股却跌了2.03%跌破3,500，因为放的是银行流动性，不等于股市买盘。" },
+      { ts: "01:06", text: "国务院常务会议研究资本市场改革，通稿在交易时段盘中发布，属于罕见的稳市信号。" },
+      { ts: "02:15", text: "两天之间钱没变多，变的是敢不敢买；资金从银行煤炭撤出，涌向半导体和国产算力。" }
+    ]
+  },
+  {
+    id: "c-brazil",
+    bloggerId: "b-soda",
+    bloggerName: "尖峰苏打cfz",
+    platform: "B站",
+    title: "满地矿产、大片良田，为什么还有那么多巴西人盼着一夜翻身？",
+    date: "2026-11-27",
+    month: "2026-11",
+    dayLabel: "11/27",
+    status: "ready",
+    coreTakeaway: "南美左右翼循环拆台让经济归零，内化为社会短视与民粹选举",
+    summary: "分析巴西资源禀赋极佳却深陷贫困的原因：南美左右翼频繁轮替互相拆台，导致经济循环归零并内化为民众短期心态与民粹选举。",
+    transcript: [
+      { ts: "05:06", text: "整个南美洲的历史就像是一个圈，右翼发展激化矛盾，左翼分配耗尽财政，光顾着螺旋根本不上升。" },
+      { ts: "07:07", text: "这些经年累月看不到希望的循环已经内化成了南美洲的社会文化，人们不再相信长期积累。" }
+    ]
+  },
+  {
+    id: "c-4000",
+    bloggerId: "b-siwen",
+    bloggerName: "斯温实验室",
+    platform: "B站",
+    title: "救市资金4000亿没了，到底谁赚了？",
+    date: "2026-11-26",
+    month: "2026-11",
+    dayLabel: "11/26",
+    status: "ready",
+    coreTakeaway: "央行 4010 亿净投放进入银行间对冲缺口，不等同直接救市买盘",
+    summary: "解释央行单日净投放 4010 亿元与 A 股下跌并存的机制：大额投放用于对冲 MLF 与政府债缴款缺口，进入银行间而非直接入市。",
+    transcript: [
+      { ts: "00:00", text: "央行实际净投放4,010亿元，这是进入银行体系流动性，与往股市注钱是两回事。" },
+      { ts: "01:02", text: "大额投放是因为缺口太集中，对应缴准、MLF到期和政府债缴款。" }
+    ]
+  },
+  {
+    id: "c-mcap",
+    bloggerId: "b-siwen",
+    bloggerName: "斯温实验室",
+    platform: "B站",
+    title: "市值蒸发，钱去哪了？下跌是真亏了吗？",
+    date: "2026-11-26",
+    month: "2026-11",
+    dayLabel: "11/26",
+    status: "ready",
+    coreTakeaway: "市值蒸发是边际成交重估的估值水分，并非等额现金被转走",
+    summary: "解释市值蒸发并非等额现金转移：边际成交价重估全部股份，蒸发的是市场预期与估值水分。",
+    transcript: [
+      { ts: "00:50", text: "市值是按边际成交价计算的标价，下跌蒸发的主要是市场预期和估值水分，而不是真金白银被搬走了。" }
+    ]
+  },
+  {
+    id: "c-citi",
+    bloggerId: "b-siwen",
+    bloggerName: "斯温实验室",
+    platform: "B站",
+    title: "「花旗」：2027年中国房地产市场展望，对比花旗与高盛预判差异",
+    date: "2026-11-26",
+    month: "2026-11",
+    dayLabel: "11/26",
+    status: "transcribing",
+    coreTakeaway: "正在本地 FunASR 转录中（64%）…",
+    summary: "正在后台语音转录中（64%），完成后将自动提取观点进入观点池。",
+    transcript: []
+  },
+  {
+    id: "c-drama",
+    bloggerId: "b-soda",
+    bloggerName: "尖峰苏打cfz",
+    platform: "B站",
+    title: "红果与 AI 短剧为什么能靠市场效率逆袭传统剧集？",
+    date: "2026-10-24",
+    month: "2026-10",
+    dayLabel: "10/24",
+    status: "ready",
+    coreTakeaway: "AI 短剧靠低成本试错与海量反馈出清，内容质量将持续抬升",
+    summary: "剖析 AI 短剧在成本迭代、题材契合与素人创作门槛上的优势，认为海量市场反馈与快速出清正在重塑内容供给质量。",
+    transcript: [
+      { ts: "03:15", text: "AI 短剧大幅拉低制作成本和迭代周期，让小团队也能围绕普通人题材快速试错。" },
+      { ts: "08:40", text: "预计红果短剧的整体内容质量会在海量反馈与市场出清中持续抬升。" }
+    ]
+  }
+];
+
+const INITIAL_VIEWPOINTS = [
+  {
+    id: "vp-1", contentId: "c-margin", bloggerId: "b-siwen", bloggerName: "斯温实验室", date: "2026-11-30", type: "prediction",
+    isPrimary: true,
+    title: "保证金降至 80%，理论打开 4000 亿增量空间但非确定买盘",
+    statement: "融资保证金从 100% 降至 80% 后，杠杆升至 1.25 倍，理论上打开近 4000 亿元增量资金空间，但仅是潜在借贷空间而非确定买盘。",
+    rationale: "引述证券时报测算，并强调需与风险敞口、强平风险一起评估。",
+    quote: "理论上能带来近4,000亿增量资金。", ts: "00:00", entities: ["A股", "融资融券"], topicIds: ["t-liquidity"]
+  },
+  {
+    id: "vp-2", contentId: "c-margin", bloggerId: "b-siwen", bloggerName: "斯温实验室", date: "2026-11-30", type: "interpretation",
+    isPrimary: false,
+    title: "稳市政策组合拳：降保证金与互换便利/回购配套",
+    statement: "降保证金与第三批互换便利、中长期资金净买入、上市公司回购及国常会信号构成连续稳市组合拳。",
+    rationale: "列举互换便利 1000 亿、中长期资金净买入 8500 亿、回购计划超 3000 亿。",
+    quote: "这次调整不是孤立的。", ts: "01:18", entities: ["A股", "稳市政策"], topicIds: ["t-liquidity"]
+  },
+  {
+    id: "vp-2b", contentId: "c-margin", bloggerId: "b-siwen", bloggerName: "斯温实验室", date: "2026-11-30", type: "interpretation",
+    isPrimary: false,
+    title: "杠杆升至 1.25 倍同步放大强平风险",
+    statement: "融资是借钱炒股，保证金门槛降低不等于风险消失，判断错误可能导致亏损放大甚至强制平仓。",
+    rationale: "明确提示看懂机制比盲目兴奋更重要。",
+    quote: "融资是借钱炒股，杠杆放大收益的同时也放大亏损", ts: "01:42", entities: ["融资融券", "风险管理"], topicIds: ["t-liquidity"]
+  },
+  {
+    id: "vp-3", contentId: "c-nbank", bloggerId: "b-siwen", bloggerName: "斯温实验室", date: "2026-11-28", type: "interpretation",
+    isPrimary: true,
+    title: "央行研究非银流动性通道属工具箱托底，仍在研究阶段",
+    statement: "“研究向非银机构提供流动性”定位为特定情景下的机制性周转通道，不是直接送钱，且尚未落地。",
+    rationale: "拆解“特定情景”“机制性安排”“研究建立”三个政策措辞。",
+    quote: "它是一套工具箱里的一件。", ts: "01:35", entities: ["央行", "非银机构"], topicIds: ["t-liquidity"]
+  },
+  {
+    id: "vp-3b", contentId: "c-nbank", bloggerId: "b-siwen", bloggerName: "斯温实验室", date: "2026-11-28", type: "interpretation",
+    isPrimary: false,
+    title: "非银机构资金周转是资本市场买盘与活力的生命线",
+    statement: "券商、基金、保险等非银机构是资本市场主要玩家，其流动性周转能力直接影响市场活力。",
+    rationale: "拆解金融稳定报告对非银机构与流动性的定义。",
+    quote: "报告提出研究向非银机构提供流动性", ts: "00:00", entities: ["非银机构", "资本市场"], topicIds: ["t-liquidity"]
+  },
+  {
+    id: "vp-vol", contentId: "c-volume", bloggerId: "b-siwen", bloggerName: "斯温实验室", date: "2026-11-28", type: "interpretation",
+    isPrimary: true,
+    title: "放量与换手只反映买卖分歧，不直接指示方向",
+    statement: "放量、换手率、量比只反映交易活跃和买卖分歧，判断放量性质必须结合股价高低位与结构。",
+    rationale: "低位放量与高位放量含义可能截然相反。",
+    quote: "放量、换手率、量比只反映交易活跃和买卖分歧", ts: "00:45", entities: ["A股", "量价结构"], topicIds: ["t-liquidity"]
+  },
+  {
+    id: "vp-4", contentId: "c-rally", bloggerId: "b-siwen", bloggerName: "斯温实验室", date: "2026-11-27", type: "interpretation",
+    isPrimary: true,
+    title: "国常会盘中释放稳市信号扭转预期，资金转向科技进攻",
+    statement: "两天内钱并未变多，暴涨主因是国常会盘中发布资本市场改革信号修复风险偏好，资金从红利撤向半导体与国产算力。",
+    rationale: "对比 4010 亿净投放日下跌 2.03%，次日盘中通稿后放量反弹。",
+    quote: "两天之间钱没变多，变的是敢不敢买。", ts: "02:15", entities: ["A股", "国产算力", "稳市政策"], topicIds: ["t-liquidity"]
+  },
+  {
+    id: "vp-4b", contentId: "c-rally", bloggerId: "b-siwen", bloggerName: "斯温实验室", date: "2026-11-27", type: "interpretation",
+    isPrimary: false,
+    title: "盘中发通稿属罕见时点信号，配合汇金平准与回购",
+    statement: "国常会研究资本市场改革通稿破例在交易时段盘中发布，意图直接提振市场信心。",
+    rationale: "配套优化中央汇金类平准基金功能、分红回购与查处造假。",
+    quote: "通稿在交易时段盘中发布，属于罕见的稳市信号。", ts: "01:06", entities: ["国常会", "中央汇金"], topicIds: ["t-liquidity"]
+  },
+  {
+    id: "vp-5", contentId: "c-4000", bloggerId: "b-siwen", bloggerName: "斯温实验室", date: "2026-11-26", type: "interpretation",
+    isPrimary: true,
+    title: "央行 4010 亿净投放进入银行间对冲缺口，非直接救市买盘",
+    statement: "逆回购与 MLF 投放用于对冲缴准与政府债缴款缺口，属于银行体系流动性，不能等同于股市直接买盘。",
+    rationale: "区分银行间流动性与权益市场风险偏好。",
+    quote: "央行实际净投放4,010亿元，这是进入银行体系流动性", ts: "00:00", entities: ["央行", "银行间流动性"], topicIds: ["t-liquidity"]
+  },
+  {
+    id: "vp-mcap", contentId: "c-mcap", bloggerId: "b-siwen", bloggerName: "斯温实验室", date: "2026-11-26", type: "interpretation",
+    isPrimary: true,
+    title: "市值蒸发是边际成交重估的估值水分，非等额现金转移",
+    statement: "市值按边际成交价计算，下跌蒸发的是市场预期和估值水分，浮亏只有在卖出成交时实现。",
+    rationale: "破除“下跌时蒸发的钱全被某一方赚走”的误区。",
+    quote: "下跌蒸发的主要是市场预期和估值水分", ts: "00:50", entities: ["A股", "边际定价"], topicIds: ["t-liquidity"]
+  },
+  {
+    id: "vp-6", contentId: "c-cf40", bloggerId: "b-siwen", bloggerName: "斯温实验室", date: "2026-11-28", type: "interpretation",
+    isPrimary: false,
+    title: "转述 CF40：公共投资恢复名义 GDP 是消费依托",
+    statement: "CF40 认为内需不足是支出-收入-信贷负循环，政府应以“准、快、强、破”发力公共投资，恢复名义 GDP 带动消费。",
+    rationale: "消费放缓主因是名义 GDP 下行而非分配恶化。",
+    quote: "通过公共投资纠正市场失灵，帮助恢复名义GDP增长", ts: "14:51", entities: ["CF40", "扩大内需"], topicIds: ["t-demand"]
+  },
+  {
+    id: "vp-7", contentId: "c-cf40", bloggerId: "b-siwen", bloggerName: "斯温实验室", date: "2026-11-28", type: "prediction",
+    isPrimary: true,
+    title: "反驳 CF40：基建边际效率已降，需大幅下调广普政策利率",
+    statement: "讲述者反对继续大规模新增基建投资，主张转向存量维护，并判断只有将广普实际利率降到自然利率以下才能扭转预防性储蓄趋势。",
+    rationale: "人口与存量路桥约束投资边际回报，当前仅降结构性再贷款利率力度不足。",
+    quote: "我一直认为我们应该大幅的降低广普的政策利率", ts: "23:38", entities: ["政策利率", "居民储蓄"], topicIds: ["t-demand"]
+  },
+  {
+    id: "vp-8", contentId: "c-brazil", bloggerId: "b-soda", bloggerName: "尖峰苏打cfz", date: "2026-11-27", type: "interpretation",
+    isPrimary: true,
+    title: "南美左右翼循环拆台让经济归零，内化为社会短视与民粹选举",
+    statement: "右翼积累矛盾、左翼透支财政的反复轮替让经济归零，长期动荡使民众放弃长期主义并转向抽象民粹选举。",
+    rationale: "结合巴西选民偏好与出海企业对当地用工的观察。",
+    quote: "整个南美洲的历史就像是一个圈", ts: "05:06", entities: ["巴西", "南美洲"], topicIds: ["t-latam"]
+  },
+  {
+    id: "vp-9", contentId: "c-drama", bloggerId: "b-soda", bloggerName: "尖峰苏打cfz", date: "2026-10-24", type: "prediction",
+    isPrimary: true,
+    title: "AI 短剧靠低成本试错与海量反馈出清，内容质量将持续抬升",
+    statement: "AI 制作大幅降低门槛，使小团队与素人创作者切入普通人题材，预计红果短剧内容质量将在市场出清中持续抬升。",
+    rationale: "对比传统剧集高成本审批周期与 AI 短剧迭代速度。",
+    quote: "预计红果短剧的整体内容质量会在海量反馈与市场出清中持续抬升。", ts: "08:40", entities: ["AI短剧", "红果短剧"], topicIds: []
+  },
+  {
+    id: "vp-10", contentId: "c-drama", bloggerId: "b-soda", bloggerName: "尖峰苏打cfz", date: "2026-10-24", type: "interpretation",
+    isPrimary: false,
+    title: "传统剧集回避普通人题材，给了 AI 短剧切入口",
+    statement: "传统长剧立项门槛高且远离下沉与普通人真实爽点，小团队凭借低成本工具反而更贴近观众需求。",
+    rationale: "结合创作者门槛平等化分析。",
+    quote: "AI 短剧大幅拉低制作成本和迭代周期", ts: "03:15", entities: ["AI短剧", "内容生态"], topicIds: []
+  }
+];
+
+const state = {
+  page: "topics", // "topics" | "bloggers"
+  activeTopicId: "t-liquidity", // "pool" | topicId
+  topicViewMode: "timeline", // "timeline" | "blogger"
+  topicBloggerFilter: "all",
+  topicOnlyPrediction: false,
+  topicMonthFilter: "all",
+  showAiForTopic: {},
+  poolFilter: "all", // "all" | "unassigned" | "assigned"
+  poolSearch: "",
+  activeBloggerId: "b-siwen",
+  topics: JSON.parse(JSON.stringify(INITIAL_TOPICS)),
+  viewpoints: JSON.parse(JSON.stringify(INITIAL_VIEWPOINTS)),
+  drawer: null, // { contentId, contextTopicId, highlightTs, tab: "viewpoints"|"summary"|"transcript" }
+  modal: null,
+  toast: null
+};
+
+let toastTimer = null;
+function showToast(msg) {
+  state.toast = msg;
+  render();
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { state.toast = null; render(); }, 2200);
+}
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
+}
+function getTopicById(id) { return state.topics.find(t => t.id === id); }
+function getContentById(id) { return CONTENTS.find(c => c.id === id); }
+function bloggerColor(id) { return BLOGGER_COLORS[id] || "var(--primary, #d97757)"; }
+
+// Aggregate viewpoints by contentId (1 Video = 1 Node!)
+function aggregateByVideo(vps) {
+  const map = new Map();
+  vps.forEach(vp => {
+    let bucket = map.get(vp.contentId);
+    if (!bucket) {
+      const content = getContentById(vp.contentId);
+      if (!content) return;
+      bucket = { content, vps: [] };
+      map.set(vp.contentId, bucket);
+    }
+    bucket.vps.push(vp);
+  });
+  return Array.from(map.values())
+    .map(b => {
+      const primary = b.vps.find(v => v.isPrimary) || b.vps.find(v => v.type === "prediction") || b.vps[0];
+      const hasPrediction = b.vps.some(v => v.type === "prediction");
+      const topicIds = Array.from(new Set(b.vps.flatMap(v => v.topicIds)));
+      return { ...b, primary, hasPrediction, topicIds };
+    })
+    .sort((a, b) => b.content.date.localeCompare(a.content.date));
+}
+
+function countTopicVideos(topicId) {
+  const set = new Set(state.viewpoints.filter(v => v.topicIds.includes(topicId)).map(v => v.contentId));
+  return set.size;
+}
+function countUnassignedVideos() {
+  return aggregateByVideo(state.viewpoints).filter(g => g.topicIds.length === 0).length;
+}
+
+function openDetail(contentId, contextTopicId = null, tab = "viewpoints", highlightTs = null) {
+  state.drawer = { contentId, contextTopicId, highlightTs, tab };
+  render();
+}
+
+function toggleContentTopic(contentId, topicId) {
+  const vps = state.viewpoints.filter(v => v.contentId === contentId);
+  const allIn = vps.every(v => v.topicIds.includes(topicId));
+  vps.forEach(v => {
+    if (allIn) v.topicIds = v.topicIds.filter(id => id !== topicId);
+    else if (!v.topicIds.includes(topicId)) v.topicIds.push(topicId);
+  });
+  const t = getTopicById(topicId);
+  showToast(allIn ? `已从「${t?.name || ""}」移出该视频` : `已将该视频观点归入「${t?.name || ""}」`);
+  render();
+}
+
+function toggleVpTopic(vpId, topicId) {
+  const vp = state.viewpoints.find(v => v.id === vpId);
+  if (!vp) return;
+  if (vp.topicIds.includes(topicId)) {
+    vp.topicIds = vp.topicIds.filter(id => id !== topicId);
+    showToast("已移出该议题（仍保留在观点池）");
+  } else {
+    vp.topicIds.push(topicId);
+    const t = getTopicById(topicId);
+    showToast(`已归入「${t?.name || "议题"}」`);
+  }
+  render();
+}
+
+function deleteTopic(topicId) {
+  const t = getTopicById(topicId);
+  if (!t) return;
+  state.topics = state.topics.filter(x => x.id !== topicId);
+  state.viewpoints.forEach(v => { v.topicIds = v.topicIds.filter(id => id !== topicId); });
+  if (state.activeTopicId === topicId) state.activeTopicId = "pool";
+  showToast(`已删除「${t.name}」，视频与观点已保留在观点池`);
+  render();
+}
+
+function createTopic(name, hint, attachContentId) {
+  const trimmed = name.trim();
+  if (!trimmed) return;
+  const id = "t-" + Date.now();
+  state.topics.push({
+    id,
+    name: trimmed,
+    hint: hint.trim() || "自定义研究议题",
+    aiSummary: [`【新议题已建立】已按「${trimmed}」完成历史观点回扫，后续新视频入库将自动参考归档。`]
+  });
+  let matchedVideos = new Set();
+  if (attachContentId) {
+    state.viewpoints.filter(v => v.contentId === attachContentId).forEach(v => {
+      if (!v.topicIds.includes(id)) v.topicIds.push(id);
+      matchedVideos.add(v.contentId);
+    });
+  }
+  const keywords = (trimmed + " " + hint).split(/[\s、,，/]+/).filter(k => k.length >= 2);
+  state.viewpoints.forEach(v => {
+    if (v.topicIds.includes(id)) return;
+    const hay = `${v.title} ${v.statement} ${v.entities.join(" ")}`;
+    if (keywords.some(k => hay.includes(k))) {
+      v.topicIds.push(id);
+      matchedVideos.add(v.contentId);
+    }
+  });
+  state.modal = null;
+  state.activeTopicId = id;
+  state.page = "topics";
+  showToast(`已新建「${trimmed}」，回扫归入 ${matchedVideos.size} 期视频`);
+  render();
+}
+
+function renderCompactNode(group, { contextTopicId = null, showTopics = false, showDateInline = false } = {}) {
+  const c = group.content;
+  const selected = state.drawer && state.drawer.contentId === c.id;
+  const color = bloggerColor(c.bloggerId);
+  return `
+    <article class="tl-node ${selected ? "selected" : ""}" data-open-node="${c.id}" data-context-topic="${contextTopicId || ""}">
+      <div class="tl-node-main">
+        <div class="tl-headline-row">
+          ${group.hasPrediction ? `<span class="tag pred">研判</span>` : ""}
+          <span class="tl-headline" title="${escapeHtml(group.primary.title)}">${escapeHtml(group.primary.title)}</span>
+        </div>
+        <div class="tl-sub">
+          <span class="tl-blogger-badge"><span class="blogger-mini-dot" style="background:${color}"></span>${escapeHtml(c.bloggerName)}</span>
+          ${showDateInline ? `<span>· ${c.dayLabel}</span>` : ""}
+          <span class="tl-video-ref">· 《${escapeHtml(c.title)}》</span>
+        </div>
+        ${showTopics ? `
+          <div class="chip-group" style="margin-top:2px;">
+            ${group.topicIds.map(tid => {
+              const t = getTopicById(tid);
+              return t ? `<span class="tag topic-tag">${escapeHtml(t.name)}</span>` : "";
+            }).join("")}
+            ${group.topicIds.length === 0 ? `<span class="tag">未归议题</span>` : ""}
+          </div>
+        ` : ""}
+      </div>
+      <div class="tl-node-right">
+        <span class="tag">${group.vps.length} 论点</span>
+        ${showTopics ? `<button class="assign-btn" data-open-assign-content="${c.id}">+ 归入</button>` : `<span class="ts-pill">详情 →</span>`}
+      </div>
+    </article>
+  `;
+}
+
+function renderTimelineSpine(groups, contextTopicId) {
+  if (!groups.length) {
+    return `<div class="empty-box">当前筛选下暂无视频节点，可调整筛选或前往「观点池」补充。</div>`;
+  }
+  // Group by month, then by date
+  const byMonth = new Map();
+  groups.forEach(g => {
+    const m = g.content.month;
+    if (!byMonth.has(m)) byMonth.set(m, new Map());
+    const dMap = byMonth.get(m);
+    if (!dMap.has(g.content.date)) dMap.set(g.content.date, []);
+    dMap.get(g.content.date).push(g);
+  });
+
+  let html = `<div class="tl-wrap">`;
+  for (const [month, dMap] of byMonth.entries()) {
+    const totalInMonth = Array.from(dMap.values()).reduce((s, arr) => s + arr.length, 0);
+    html += `<div class="tl-month-divider"><span>${month}</span><span style="font-weight:500;">${totalInMonth} 期视频</span></div>`;
+    for (const [date, items] of dMap.entries()) {
+      const dayLabel = items[0].content.dayLabel;
+      const dotColor = bloggerColor(items[0].content.bloggerId);
+      html += `
+        <div class="tl-date-group">
+          <div class="tl-date-label">${dayLabel}</div>
+          <div class="tl-rail-col"><span class="tl-dot" style="color:${dotColor}; background:${dotColor};"></span></div>
+          <div class="tl-nodes">
+            ${items.map(g => renderCompactNode(g, { contextTopicId })).join("")}
+          </div>
+        </div>
+      `;
+    }
+  }
+  html += `</div>`;
+  return html;
+}
+
+function renderTopicsRail() {
+  const totalVideos = aggregateByVideo(state.viewpoints).length;
+  const unassigned = countUnassignedVideos();
+  return `
+    <aside class="rail" aria-label="研究议题导航">
+      <button class="nav-item ${state.activeTopicId === "pool" ? "active" : ""}" data-select-topic="pool">
+        <span class="nav-item-main"><span>◈</span><span class="nav-label">观点池</span></span>
+        <span class="nav-count">${totalVideos}</span>
+      </button>
+      <div class="rail-divider"></div>
+      <div class="rail-section-head">
+        <span>研究议题 (${state.topics.length})</span>
+        <button class="rail-add-btn" data-open-create-topic>+ 新建</button>
+      </div>
+      ${state.topics.map(t => `
+        <div class="nav-item-wrap">
+          <button class="nav-item ${state.activeTopicId === t.id ? "active" : ""}" data-select-topic="${t.id}">
+            <span class="nav-item-main"><span class="nav-label">${escapeHtml(t.name)}</span></span>
+            <span class="nav-count">${countTopicVideos(t.id)}</span>
+          </button>
+          <button class="nav-del" title="删除议题" data-del-topic="${t.id}">✕</button>
+        </div>
+      `).join("")}
+      <div class="rail-tip">
+        每个数字代表<strong>视频节点数</strong>。点进节点后才展开全部细分论点与原文时间戳。<br/>未归议题：<strong>${unassigned} 期</strong>。
+      </div>
+    </aside>
+  `;
+}
+
+function renderTopicsMain() {
+  if (state.activeTopicId === "pool") {
+    const allGroups = aggregateByVideo(state.viewpoints);
+    const q = state.poolSearch.trim().toLowerCase();
+    const filtered = allGroups.filter(g => {
+      if (state.poolFilter === "unassigned" && g.topicIds.length > 0) return false;
+      if (state.poolFilter === "assigned" && g.topicIds.length === 0) return false;
+      if (q) {
+        const hay = `${g.content.title} ${g.content.bloggerName} ${g.vps.map(v => v.title + " " + v.statement).join(" ")}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+    const unassigned = allGroups.filter(g => g.topicIds.length === 0).length;
+    return `
+      <main class="main-pane">
+        <div class="pane-header">
+          <div>
+            <div class="pane-eyebrow">VIEWPOINT POOL · 按视频紧凑聚合</div>
+            <h2 class="pane-title">观点池</h2>
+            <p class="pane-desc">每期视频聚合成一条主观点卡片，不刷屏；看到有启发的点进看细节，或直接归入/新建议题。</p>
+          </div>
+          <button class="btn btn-primary" data-open-create-topic>+ 新建议题</button>
+        </div>
+        <div class="toolbar">
+          <input class="search-box" id="pool-search" type="search" placeholder="搜索主观点、视频标题、论点或博主…" value="${escapeHtml(state.poolSearch)}" />
+          <div class="chip-group">
+            <button class="chip ${state.poolFilter === "all" ? "active" : ""}" data-pool-filter="all">全部 (${allGroups.length})</button>
+            <button class="chip ${state.poolFilter === "unassigned" ? "active" : ""}" data-pool-filter="unassigned">未归议题 (${unassigned})</button>
+            <button class="chip ${state.poolFilter === "assigned" ? "active" : ""}" data-pool-filter="assigned">已归议题</button>
+          </div>
+        </div>
+        <div style="display:flex; flex-direction:column; gap:6px;">
+          ${filtered.length ? filtered.map(g => renderCompactNode(g, { showTopics: true, showDateInline: true })).join("") : `<div class="empty-box">没有匹配的视频观点</div>`}
+        </div>
+      </main>
+    `;
+  }
+
+  const topic = getTopicById(state.activeTopicId);
+  if (!topic) return `<main class="main-pane"><div class="empty-box">请选择左侧议题</div></main>`;
+
+  const rawVps = state.viewpoints.filter(v => v.topicIds.includes(topic.id));
+  const allTopicGroups = aggregateByVideo(rawVps);
+  const months = Array.from(new Set(allTopicGroups.map(g => g.content.month)));
+  const topicBloggers = Array.from(new Map(allTopicGroups.map(g => [g.content.bloggerId, g.content.bloggerName])).entries());
+
+  const filteredGroups = allTopicGroups.filter(g => {
+    if (state.topicBloggerFilter !== "all" && g.content.bloggerId !== state.topicBloggerFilter) return false;
+    if (state.topicOnlyPrediction && !g.hasPrediction) return false;
+    if (state.topicMonthFilter !== "all" && g.content.month !== state.topicMonthFilter) return false;
+    return true;
+  });
+
+  const aiOpen = Boolean(state.showAiForTopic[topic.id]);
+
+  // Group by blogger for secondary view
+  const byBlogger = new Map();
+  filteredGroups.forEach(g => {
+    const arr = byBlogger.get(g.content.bloggerName) || [];
+    arr.push(g);
+    byBlogger.set(g.content.bloggerName, arr);
+  });
+
+  return `
+    <main class="main-pane">
+      <div class="pane-header">
+        <div>
+          <div class="pane-eyebrow">研究议题 · ${allTopicGroups.length} 期视频 · ${rawVps.length} 条论点</div>
+          <h2 class="pane-title">${escapeHtml(topic.name)}</h2>
+          <p class="pane-desc">${escapeHtml(topic.hint)}</p>
+        </div>
+        <div class="topbar-right">
+          <button class="btn ${aiOpen ? "btn-primary" : ""}" data-toggle-ai="${topic.id}">✦ ${aiOpen ? "收起梳理" : "AI 梳理演变"}</button>
+          <button class="btn btn-ghost" data-select-topic="pool">补充观点</button>
+        </div>
+      </div>
+
+      <div class="toolbar">
+        <div class="toolbar-left">
+          <div class="chip-group">
+            <button class="chip ${state.topicViewMode === "timeline" ? "active" : ""}" data-topic-view="timeline">时间轴</button>
+            <button class="chip ${state.topicViewMode === "blogger" ? "active" : ""}" data-topic-view="blogger">按博主</button>
+          </div>
+          ${months.length > 1 ? `
+            <div class="chip-group">
+              <button class="chip ${state.topicMonthFilter === "all" ? "active" : ""}" data-month-filter="all">全部月份</button>
+              ${months.map(m => `<button class="chip ${state.topicMonthFilter === m ? "active" : ""}" data-month-filter="${m}">${m}</button>`).join("")}
+            </div>
+          ` : ""}
+          ${topicBloggers.length > 1 ? `
+            <div class="chip-group">
+              <button class="chip ${state.topicBloggerFilter === "all" ? "active" : ""}" data-blogger-filter="all">全部博主</button>
+              ${topicBloggers.map(([bid, bname]) => `<button class="chip ${state.topicBloggerFilter === bid ? "active" : ""}" data-blogger-filter="${bid}">${escapeHtml(bname)}</button>`).join("")}
+            </div>
+          ` : ""}
+          <button class="chip ${state.topicOnlyPrediction ? "active" : ""}" data-toggle-pred>仅看含研判</button>
+        </div>
+      </div>
+
+      ${aiOpen ? `
+        <section class="ai-synthesis">
+          <div class="ai-synthesis-head">
+            <span>✦ AI 演变与分歧梳理（基于 ${allTopicGroups.length} 期视频 · 按需生成）</span>
+            <button class="btn-ghost" data-toggle-ai="${topic.id}">收起</button>
+          </div>
+          <ul>${topic.aiSummary.map(line => `<li>${escapeHtml(line)}</li>`).join("")}</ul>
+          <span class="ai-note">AI 归纳仅供研究，点击下方任意时间轴节点即可核实原视频逐字证据。</span>
+        </section>
+      ` : ""}
+
+      ${state.topicViewMode === "timeline"
+        ? renderTimelineSpine(filteredGroups, topic.id)
+        : (filteredGroups.length ? Array.from(byBlogger.entries()).map(([name, list]) => `
+            <section class="blogger-section">
+              <div class="blogger-section-head"><span>${escapeHtml(name)}</span><span class="nav-count">${list.length} 期视频</span></div>
+              ${list.map(g => renderCompactNode(g, { contextTopicId: topic.id, showDateInline: true })).join("")}
+            </section>
+          `).join("") : `<div class="empty-box">当前筛选下暂无视频节点</div>`)
+      }
+    </main>
+  `;
+}
+
+function renderBloggersRail() {
+  return `
+    <aside class="rail" aria-label="博主池">
+      <div class="rail-section-head">
+        <span>博主池 (${BLOGGERS.length})</span>
+        <button class="rail-add-btn" data-fake-action="打开「关注新博主」弹窗">+ 关注</button>
+      </div>
+      ${BLOGGERS.map(b => {
+        const count = CONTENTS.filter(c => c.bloggerId === b.id).length;
+        const color = bloggerColor(b.id);
+        return `
+          <button class="nav-item ${state.activeBloggerId === b.id ? "active" : ""}" data-select-blogger="${b.id}">
+            <span class="nav-item-main">
+              <span class="avatar" style="background:color-mix(in srgb, ${color} 20%, transparent); color:${color};">${escapeHtml(b.name.slice(0,1))}</span>
+              <span class="nav-label">${escapeHtml(b.name)}</span>
+            </span>
+            ${b.unread > 0 ? `<span class="unread-badge">${b.unread}</span>` : `<span class="nav-count">${count}</span>`}
+          </button>
+        `;
+      }).join("")}
+      <div class="rail-tip">
+        博主池保留完整原始视频卡片，不受研究议题过滤；点开任意卡片查看分析与溯源。
+      </div>
+    </aside>
+  `;
+}
+
+function renderBloggersMain() {
+  const blogger = BLOGGERS.find(b => b.id === state.activeBloggerId) || BLOGGERS[0];
+  const videos = CONTENTS.filter(c => c.bloggerId === blogger.id);
+  const color = bloggerColor(blogger.id);
+  return `
+    <main class="main-pane">
+      <div class="pane-header">
+        <div>
+          <div class="pane-eyebrow">博主资源池 · ${escapeHtml(blogger.platform)} · ${escapeHtml(blogger.group)}</div>
+          <h2 class="pane-title">${escapeHtml(blogger.name)}</h2>
+          <p class="pane-desc">该博主全部视频卡片（${videos.length} 期），包含尚未归入任何议题与处理中的视频。</p>
+        </div>
+        <div class="topbar-right">
+          <button class="btn" data-fake-action="打开「按时间选段扫描历史视频」弹窗">按时间选段分析</button>
+          <button class="btn btn-ghost" data-fake-action="已触发增量同步">同步</button>
+        </div>
+      </div>
+
+      <div style="display:flex; flex-direction:column; gap:6px;">
+        ${videos.length === 0 ? `<div class="empty-box">暂无已拉取视频</div>` : videos.map(c => {
+          const vps = state.viewpoints.filter(v => v.contentId === c.id);
+          const touchedTopics = Array.from(new Set(vps.flatMap(v => v.topicIds))).map(getTopicById).filter(Boolean);
+          const selected = state.drawer && state.drawer.contentId === c.id;
+          return `
+            <article class="tl-node ${selected ? "selected" : ""}" data-open-node="${c.id}" data-context-topic="">
+              <div class="tl-node-main">
+                <div class="tl-headline-row">
+                  <span class="blogger-mini-dot" style="background:${color}"></span>
+                  <span class="tl-headline" title="${escapeHtml(c.title)}">${escapeHtml(c.title)}</span>
+                </div>
+                <div class="tl-sub">
+                  <span>${c.dayLabel}</span>
+                  <span class="tl-video-ref">· ${escapeHtml(c.coreTakeaway)}</span>
+                </div>
+                <div class="chip-group" style="margin-top:2px;">
+                  ${c.status === "transcribing"
+                    ? `<span class="tag status-pending">● FunASR 转录中 64%</span>`
+                    : `<span class="tag">${vps.length} 论点</span>`}
+                  ${touchedTopics.map(t => `<span class="tag topic-tag">${escapeHtml(t.name)}</span>`).join("")}
+                  ${c.status === "ready" && touchedTopics.length === 0 ? `<span class="tag">未归议题</span>` : ""}
+                </div>
+              </div>
+              <div class="tl-node-right">
+                ${c.status === "ready" ? `<button class="assign-btn" data-open-assign-content="${c.id}">+ 归入</button>` : ""}
+              </div>
+            </article>
+          `;
+        }).join("")}
+      </div>
+    </main>
+  `;
+}
+
+function renderDrawer() {
+  if (!state.drawer) return "";
+  const content = getContentById(state.drawer.contentId);
+  if (!content) return "";
+  const allVps = state.viewpoints.filter(v => v.contentId === content.id);
+  const ctxTopicId = state.drawer.contextTopicId;
+  const ctxTopic = ctxTopicId ? getTopicById(ctxTopicId) : null;
+  const inTopicVps = ctxTopicId ? allVps.filter(v => v.topicIds.includes(ctxTopicId)) : allVps;
+  const otherVps = ctxTopicId ? allVps.filter(v => !v.topicIds.includes(ctxTopicId)) : [];
+
+  const renderVpDetailCard = (v, highlight) => `
+    <div class="detail-vp-card ${highlight ? "in-topic" : ""}">
+      <div style="display:flex; align-items:center; justify-content:space-between; gap:6px;">
+        <div class="chip-group">
+          <span class="tag ${v.type === "prediction" ? "pred" : ""}">${v.type === "prediction" ? "未来研判" : "信息解读"}</span>
+          ${v.isPrimary ? `<span class="tag topic-tag">核心主观点</span>` : ""}
+        </div>
+        <button class="assign-btn" data-open-assign-vp="${v.id}">议题 (${v.topicIds.length})</button>
+      </div>
+      <div class="detail-vp-title">${escapeHtml(v.title)}</div>
+      <p class="detail-vp-stmt">${escapeHtml(v.statement)}</p>
+      <p class="detail-vp-rat"><strong>论据：</strong>${escapeHtml(v.rationale)}</p>
+      <div class="vp-quote">
+        <span>“${escapeHtml(v.quote)}”</span>
+        <button class="ts-pill" data-jump-ts="${v.ts}" title="定位至原转写时间点">▶ ${v.ts}</button>
+      </div>
+    </div>
+  `;
+
+  return `
+    <aside class="detail-drawer" aria-label="视频详细分析与溯源">
+      <div class="drawer-head">
+        <div style="min-width:0;">
+          <div class="pane-eyebrow">${escapeHtml(content.bloggerName)} · ${content.date}</div>
+          <strong style="font-size:13.5px; line-height:1.35; display:block;">${escapeHtml(content.title)}</strong>
+        </div>
+        <button class="btn-ghost" data-close-drawer title="关闭详情">✕</button>
+      </div>
+      <div class="drawer-tabs">
+        <button class="drawer-tab ${state.drawer.tab === "viewpoints" ? "active" : ""}" data-drawer-tab="viewpoints">详细论点 (${allVps.length})</button>
+        <button class="drawer-tab ${state.drawer.tab === "summary" ? "active" : ""}" data-drawer-tab="summary">视频摘要</button>
+        <button class="drawer-tab ${state.drawer.tab === "transcript" ? "active" : ""}" data-drawer-tab="transcript">转写溯源</button>
+      </div>
+      <div class="drawer-body">
+        ${state.drawer.tab === "viewpoints" ? (
+          allVps.length ? `
+            ${ctxTopic ? `<div class="section-mini-label">本议题「${escapeHtml(ctxTopic.name)}」相关论点 (${inTopicVps.length})</div>` : ""}
+            ${inTopicVps.map(v => renderVpDetailCard(v, Boolean(ctxTopic))).join("")}
+            ${otherVps.length ? `
+              <div class="section-mini-label">本期视频其他论点 (${otherVps.length})</div>
+              ${otherVps.map(v => renderVpDetailCard(v, false)).join("")}
+            ` : ""}
+          ` : `<div class="empty-box">${escapeHtml(content.summary)}</div>`
+        ) : state.drawer.tab === "summary" ? `
+          <div style="font-size:12.5px; line-height:1.65;">
+            <span class="tag" style="margin-bottom:8px;">AI 归纳，需核实</span>
+            <p style="margin:6px 0 0;">${escapeHtml(content.summary)}</p>
+          </div>
+        ` : (
+          content.transcript.length ? content.transcript.map(seg => `
+            <div class="transcript-seg ${state.drawer.highlightTs === seg.ts ? "highlight" : ""}">
+              <span class="ts-pill" style="display:inline-block; margin-bottom:4px;">${seg.ts}</span>
+              <div>${escapeHtml(seg.text)}</div>
+            </div>
+          `).join("") : `<div class="empty-box">转写尚未完成</div>`
+        )}
+      </div>
+    </aside>
+  `;
+}
+
+function renderModal() {
+  if (!state.modal) return "";
+  if (state.modal.type === "create-topic") {
+    const prefillContent = state.modal.prefillContentId ? getContentById(state.modal.prefillContentId) : null;
+    const defaultName = prefillContent ? prefillContent.title.slice(0, 10) : "";
+    return `
+      <div class="modal-backdrop" data-close-modal>
+        <form class="modal" id="create-topic-form" data-stop>
+          <h3>新建研究议题</h3>
+          <p class="pane-desc" style="margin:0;">创建后会自动回扫历史观点，将相关视频聚合成时间轴节点。</p>
+          <label class="field">
+            <span>议题名称</span>
+            <input name="name" required placeholder="例如：AI 短剧与内容生态" value="${escapeHtml(defaultName)}" />
+          </label>
+          <label class="field">
+            <span>关键词 / 说明（可选）</span>
+            <input name="hint" placeholder="例如：红果短剧、AI短剧、市场出清" />
+          </label>
+          <div class="modal-actions">
+            <button type="button" class="btn btn-ghost" data-close-modal>取消</button>
+            <button type="submit" class="btn btn-primary">创建并回扫</button>
+          </div>
+        </form>
+      </div>
+    `;
+  }
+  if (state.modal.type === "assign-content") {
+    const c = getContentById(state.modal.contentId);
+    if (!c) return "";
+    const vps = state.viewpoints.filter(v => v.contentId === c.id);
+    return `
+      <div class="modal-backdrop" data-close-modal>
+        <div class="modal" data-stop>
+          <h3>将视频观点归入议题</h3>
+          <p class="pane-desc" style="margin:0;">《${escapeHtml(c.title)}》（含 ${vps.length} 条论点）</p>
+          <div style="display:flex; flex-direction:column; gap:5px;">
+            ${state.topics.map(t => {
+              const checked = vps.some(v => v.topicIds.includes(t.id));
+              return `
+                <label class="check-row">
+                  <span>${escapeHtml(t.name)}</span>
+                  <input type="checkbox" ${checked ? "checked" : ""} data-toggle-content="${c.id}" data-toggle-topic="${t.id}" />
+                </label>
+              `;
+            }).join("")}
+          </div>
+          <div class="modal-actions" style="justify-content:space-between;">
+            <button type="button" class="btn" data-create-from-content="${c.id}">+ 以此新建议题</button>
+            <button type="button" class="btn btn-primary" data-close-modal>完成</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+  if (state.modal.type === "assign-vp") {
+    const vp = state.viewpoints.find(v => v.id === state.modal.vpId);
+    if (!vp) return "";
+    return `
+      <div class="modal-backdrop" data-close-modal>
+        <div class="modal" data-stop>
+          <h3>单条论点归属议题</h3>
+          <p class="pane-desc" style="margin:0;">${escapeHtml(vp.title)}</p>
+          <div style="display:flex; flex-direction:column; gap:5px;">
+            ${state.topics.map(t => `
+              <label class="check-row">
+                <span>${escapeHtml(t.name)}</span>
+                <input type="checkbox" ${vp.topicIds.includes(t.id) ? "checked" : ""} data-toggle-vp="${vp.id}" data-toggle-topic="${t.id}" />
+              </label>
+            `).join("")}
+          </div>
+          <div class="modal-actions">
+            <button type="button" class="btn btn-primary" data-close-modal>完成</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+  return "";
+}
+
+function render() {
+  const root = document.getElementById("app");
+  const activeFocusId = document.activeElement && document.activeElement.id;
+  const selStart = activeFocusId === "pool-search" ? document.activeElement.selectionStart : null;
+
+  root.innerHTML = `
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="brand"><span class="brand-dot">研</span><span>政经观点</span></div>
+        <nav class="mode-tabs" aria-label="主工作区切换">
+          <button class="mode-tab ${state.page === "topics" ? "active" : ""}" data-switch-page="topics">
+            议题研究 <span class="pill-num">${state.topics.length}</span>
+          </button>
+          <button class="mode-tab ${state.page === "bloggers" ? "active" : ""}" data-switch-page="bloggers">
+            博主池 <span class="pill-num">${BLOGGERS.length}</span>
+          </button>
+        </nav>
+      </div>
+      <div class="topbar-right">
+        <button class="btn btn-primary" data-fake-action="打开「导入内容」弹窗">+ 导入内容</button>
+        <button class="btn" data-fake-action="打开「任务中心」抽屉">任务 <strong>1</strong></button>
+        <button class="btn btn-ghost" data-fake-action="打开「设置」面板">设置</button>
+      </div>
+    </header>
+    <div class="workspace ${state.drawer ? "with-drawer" : ""}">
+      ${state.page === "topics" ? renderTopicsRail() + renderTopicsMain() : renderBloggersRail() + renderBloggersMain()}
+      ${renderDrawer()}
+    </div>
+    ${renderModal()}
+    ${state.toast ? `<div class="toast">${escapeHtml(state.toast)}</div>` : ""}
+  `;
+
+  if (activeFocusId === "pool-search") {
+    const input = document.getElementById("pool-search");
+    if (input) { input.focus(); if (selStart !== null) input.setSelectionRange(selStart, selStart); }
+  }
+}
+
+document.addEventListener("click", (e) => {
+  const target = e.target.closest("[data-switch-page],[data-select-topic],[data-del-topic],[data-open-create-topic],[data-pool-filter],[data-topic-view],[data-month-filter],[data-blogger-filter],[data-toggle-pred],[data-toggle-ai],[data-select-blogger],[data-open-assign-content],[data-open-assign-vp],[data-create-from-content],[data-open-node],[data-jump-ts],[data-close-drawer],[data-drawer-tab],[data-close-modal],[data-fake-action]");
+  if (!target) return;
+
+  if (target.dataset.switchPage) { state.page = target.dataset.switchPage; state.drawer = null; render(); return; }
+  if (target.dataset.selectTopic) {
+    state.page = "topics";
+    state.activeTopicId = target.dataset.selectTopic;
+    state.topicBloggerFilter = "all";
+    state.topicMonthFilter = "all";
+    state.topicOnlyPrediction = false;
+    render(); return;
+  }
+  if (target.dataset.delTopic) { e.stopPropagation(); deleteTopic(target.dataset.delTopic); return; }
+  if (target.hasAttribute("data-open-create-topic")) { state.modal = { type: "create-topic" }; render(); return; }
+  if (target.dataset.createFromContent) { state.modal = { type: "create-topic", prefillContentId: target.dataset.createFromContent }; render(); return; }
+  if (target.dataset.poolFilter) { state.poolFilter = target.dataset.poolFilter; render(); return; }
+  if (target.dataset.topicView) { state.topicViewMode = target.dataset.topicView; render(); return; }
+  if (target.dataset.monthFilter) { state.topicMonthFilter = target.dataset.monthFilter; render(); return; }
+  if (target.dataset.bloggerFilter) { state.topicBloggerFilter = target.dataset.bloggerFilter; render(); return; }
+  if (target.hasAttribute("data-toggle-pred")) { state.topicOnlyPrediction = !state.topicOnlyPrediction; render(); return; }
+  if (target.dataset.toggleAi) { const id = target.dataset.toggleAi; state.showAiForTopic[id] = !state.showAiForTopic[id]; render(); return; }
+  if (target.dataset.selectBlogger) { state.activeBloggerId = target.dataset.selectBlogger; state.drawer = null; render(); return; }
+  if (target.dataset.openAssignContent) { e.stopPropagation(); state.modal = { type: "assign-content", contentId: target.dataset.openAssignContent }; render(); return; }
+  if (target.dataset.openAssignVp) { e.stopPropagation(); state.modal = { type: "assign-vp", vpId: target.dataset.openAssignVp }; render(); return; }
+  if (target.dataset.jumpTs && state.drawer) {
+    e.stopPropagation();
+    state.drawer.tab = "transcript";
+    state.drawer.highlightTs = target.dataset.jumpTs;
+    render(); return;
+  }
+  if (target.dataset.openNode) {
+    openDetail(target.dataset.openNode, target.dataset.contextTopic || null, "viewpoints");
+    return;
+  }
+  if (target.hasAttribute("data-close-drawer")) { state.drawer = null; render(); return; }
+  if (target.dataset.drawerTab && state.drawer) { state.drawer.tab = target.dataset.drawerTab; render(); return; }
+  if (target.hasAttribute("data-close-modal") && (!e.target.closest("[data-stop]") || target.tagName === "BUTTON")) {
+    state.modal = null; render(); return;
+  }
+  if (target.dataset.fakeAction) { showToast(target.dataset.fakeAction); return; }
+});
+
+document.addEventListener("change", (e) => {
+  const input = e.target;
+  if (input.dataset.toggleContent && input.dataset.toggleTopic) {
+    toggleContentTopic(input.dataset.toggleContent, input.dataset.toggleTopic);
+  } else if (input.dataset.toggleVp && input.dataset.toggleTopic) {
+    toggleVpTopic(input.dataset.toggleVp, input.dataset.toggleTopic);
+  }
+});
+
+document.addEventListener("input", (e) => {
+  if (e.target.id === "pool-search") { state.poolSearch = e.target.value; render(); }
+});
+
+document.addEventListener("submit", (e) => {
+  if (e.target.id === "create-topic-form") {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    createTopic(fd.get("name") || "", fd.get("hint") || "", state.modal && state.modal.prefillContentId);
+  }
+});
+
+render();
+</script>
+</body>
+</html>

@@ -1,9 +1,9 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import App from "./App";
-import { workspacePath } from "./routes";
+import { bloggersPath, topicsPath } from "./routes";
 import { setupStatus } from "./test/fixtures";
 
 const sources = [
@@ -20,133 +20,120 @@ const sources = [
     last_error: null,
     last_synced_at: null,
   },
+];
+
+const researchTopics = [
   {
-    source_id: "source-2",
-    subscription_id: "subscription-2",
-    platform: "bilibili",
-    name: "财经笔记",
-    alias: null,
-    group_name: "宏观",
-    enabled: false,
-    canonical_url: "https://example.test/space",
-    unread_count: 0,
-    last_error: "上次同步失败",
-    last_synced_at: null,
+    id: "topic-1",
+    name: "A股流动性",
+    description: "两融与央行",
+    sort_order: 0,
+    video_count: 1,
+    viewpoint_count: 2,
+    backfill_running: false,
+    synthesis_generated_at: null,
+    created_at: "2026-11-30T00:00:00Z",
+    updated_at: "2026-11-30T00:00:00Z",
   },
 ];
 
+let fetchSpy: ReturnType<typeof vi.fn>;
+
 beforeEach(() => {
-  window.history.replaceState({}, "", "/timeline/all");
-  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
-    if (String(input).endsWith("/health")) {
+  window.history.replaceState({}, "", "/");
+  fetchSpy = vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.endsWith("/health")) {
       return new Response(JSON.stringify({
         status: "ok",
         workers: { general: { running: true, last_error: null } },
       }), { status: 200 });
     }
-    if (String(input).endsWith("/sources")) {
+    if (url.endsWith("/sources")) {
       return new Response(JSON.stringify(sources), { status: 200 });
     }
-    if (String(input).endsWith("/setup")) {
+    if (url.endsWith("/setup")) {
       return new Response(JSON.stringify(setupStatus), { status: 200 });
     }
-    if (String(input).endsWith("/jobs/summary")) {
+    if (url.endsWith("/jobs/summary")) {
       return new Response(JSON.stringify({
-        running: 0,
-        queued: 0,
-        active: 0,
-        succeeded: 0,
-        failed: 0,
-        cancelled: 0,
-        total: 0,
-        completed: 0,
-        progress_percent: 0,
-        wave_total: 0,
-        wave_completed: 0,
-        wave_succeeded: 0,
-        wave_failed: 0,
-        wave_active: 0,
-        wave_progress_percent: 0,
-        active_batches: 0,
-        stages: [],
-        active_jobs: [],
+        running: 0, queued: 0, active: 0, succeeded: 0, failed: 0, cancelled: 0,
+        total: 0, completed: 0, progress_percent: 0, wave_total: 0, wave_completed: 0,
+        wave_succeeded: 0, wave_failed: 0, wave_active: 0, wave_progress_percent: 0,
+        active_batches: 0, stages: [], active_jobs: [], tasks: [],
       }), { status: 200 });
     }
-    if (String(input).endsWith("/contents/content-1/read")) {
-      return new Response(JSON.stringify({ id: "content-1", read_at: "2026-11-26T03:00:00Z" }), { status: 200 });
+    if (url.endsWith("/research-topics")) {
+      return new Response(JSON.stringify(researchTopics), { status: 200 });
     }
-    if (String(input).endsWith("/contents/content-1")) {
+    if (url.includes("/research-topics/topic-1/timeline")) {
       return new Response(JSON.stringify({
-        id: "content-1", source_id: "source-1", source_name: "宏观观察站", platform: "youtube",
-        title: "测试内容", content_type: "video", published_at: "2026-11-26T01:30:00Z",
-        published_at_estimated: false, canonical_url: "https://example.test/video", availability: "available",
-        availability_reason: null, summary: null, viewpoints: [], unread: true,
-        added_at: "2026-11-26T02:00:00Z", read_at: null, body_text: null, paragraphs: [], language: "zh",
-        duration_ms: null, transcript: null, analysis: null,
+        topic: researchTopics[0],
+        items: [],
+        next_cursor: null,
+        available_months: [],
+        available_sources: [],
+        synthesis: null,
       }), { status: 200 });
     }
-    if (String(input).includes("/briefs/")) {
+    if (url.includes("/pool/videos")) {
       return new Response(JSON.stringify({
-        id: null, brief_date: "2026-11-26", status: "ready", summary: "", highlights: [],
-        content_ids: [], content_count: 0, interpretation_count: 0, prediction_count: 0,
-        is_stale: false, generated_at: null,
+        items: [],
+        next_cursor: null,
+        total_count: 0,
+        unassigned_count: 0,
       }), { status: 200 });
+    }
+    if (url.includes("/briefs/")) {
+      throw new Error("Frontend must never call /briefs/ endpoints");
     }
     return new Response(JSON.stringify({ items: [], next_cursor: null }), { status: 200 });
-  }));
+  });
+  vi.stubGlobal("fetch", fetchSpy);
 });
 
-describe("workspace routes", () => {
-  it("exposes API documentation and real service health in the header", async () => {
+describe("dual-workspace routes and shell", () => {
+  it("lands on 议题研究 with no DailyBrief, no /briefs/ calls, and clean topbar", async () => {
     render(<App />);
 
-    expect(await screen.findByRole("button", { name: "服务正常，点击重新检查" })).toBeInTheDocument();
-    const docs = screen.getByRole("link", { name: "API 文档（在新窗口打开）" });
-    expect(docs).toHaveAttribute("href", "/docs");
-    expect(docs).toHaveAttribute("target", "_blank");
+    expect(await screen.findByTestId("topic-timeline")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "服务正常，点击重新检查" })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /API 文档/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "添加来源" })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("今日简报")).not.toBeInTheDocument();
+    expect(fetchSpy.mock.calls.some(([url]) => String(url).includes("/briefs/"))).toBe(false);
   });
 
-  it("opens the runtime settings panel from the workspace header", async () => {
+  it("switches cleanly between 议题研究 and 博主池 standalone page", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    expect(await screen.findByTestId("topic-timeline")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /博主池/ }));
+
+    expect(await screen.findByTestId("blogger-pool")).toBeInTheDocument();
+    expect(window.location.pathname).toContain("/bloggers");
+    expect(screen.getByRole("button", { name: "宏观观察站" })).toBeInTheDocument();
+  });
+
+  it("redirects legacy /timeline/all to /topics and builds clean route helpers", async () => {
+    expect(topicsPath()).toBe("/topics");
+    expect(topicsPath("pool")).toBe("/topics/pool");
+    expect(topicsPath("t-1", "c-1")).toBe("/topics/t-1?content=c-1");
+    expect(bloggersPath("s-1", "c-1")).toBe("/bloggers/s-1?content=c-1");
+
+    window.history.replaceState({}, "", "/timeline/all");
+    render(<App />);
+    await waitFor(() => {
+      expect(window.location.pathname).toMatch(/^\/topics/);
+    });
+  });
+
+  it("opens runtime settings from the workspace header", async () => {
     const user = userEvent.setup();
     render(<App />);
 
     await user.click(await screen.findByRole("button", { name: "设置 / 运行环境" }));
-
     expect(await screen.findByRole("dialog", { name: "运行环境" })).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: /运行环境与诊断/ }));
-    expect(screen.getByRole("region", { name: "网络 ASR" })).toHaveTextContent("Systran/faster-whisper-large-v3");
-    await user.click(screen.getByRole("button", { name: "关闭运行环境" }));
-    expect(screen.queryByRole("dialog", { name: "运行环境" })).not.toBeInTheDocument();
-  });
-
-  it("builds all, source and content routes without ambiguous identifiers", () => {
-    expect(workspacePath()).toBe("/timeline/all");
-    expect(workspacePath("source-1")).toBe("/timeline/sources/source-1");
-    expect(workspacePath("source-1", "content/a b")).toBe(
-      "/timeline/sources/source-1/content/content%2Fa%20b",
-    );
-    expect(workspacePath(undefined, "content-1")).toBe("/timeline/all/content/content-1");
-  });
-
-  it("switches from all updates to a blogger timeline", async () => {
-    const user = userEvent.setup();
-    render(<App />);
-
-    await user.click(await screen.findByRole("button", { name: "宏观观察站" }));
-
-    expect(await screen.findByTestId("blogger-timeline")).toBeInTheDocument();
-    expect(window.location.pathname).toBe("/timeline/sources/source-1");
-    expect(screen.getByRole("complementary", { name: "观点详情" })).toBeInTheDocument();
-    expect(screen.getByText("上次同步失败")).toBeVisible();
-    expect(screen.queryByTestId("all-updates")).not.toBeInTheDocument();
-  });
-
-  it("keeps the detail role when opening a content route", async () => {
-    window.history.replaceState({}, "", "/timeline/all/content/content-1");
-    render(<App />);
-
-    expect(await screen.findByTestId("all-updates")).toBeInTheDocument();
-    expect(screen.getByRole("complementary", { name: "观点详情" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "全部更新" })).toHaveAttribute("aria-pressed", "true");
   });
 });

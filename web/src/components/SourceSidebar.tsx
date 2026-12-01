@@ -6,6 +6,7 @@ interface SourceSidebarProps {
   selectedSourceId?: string;
   loading: boolean;
   error: string | null;
+  showAllUpdates?: boolean;
   onSelect: (sourceId?: string) => void;
   onRetry: () => void;
 }
@@ -15,6 +16,7 @@ export function SourceSidebar({
   selectedSourceId,
   loading,
   error,
+  showAllUpdates = true,
   onSelect,
   onRetry,
 }: SourceSidebarProps) {
@@ -29,20 +31,22 @@ export function SourceSidebar({
   return (
     <div className="sidebar-inner">
       <div className="pane-heading sidebar-heading">
-        <div><p className="eyebrow">研究资料库</p><h2>我的关注</h2></div>
+        <div><p className="eyebrow">资源供给</p><h2>博主池</h2></div>
         <span className="source-total">{sources.length}</span>
       </div>
-      <button
-        className={`source-row ${selectedSourceId === undefined ? "selected" : ""}`}
-        type="button"
-        aria-label="全部更新"
-        aria-pressed={selectedSourceId === undefined}
-        onClick={() => onSelect()}
-      >
-        <span className="source-avatar">全</span>
-        <span>全部更新</span>
-        {unread > 0 && <span className="count">{unread}</span>}
-      </button>
+      {showAllUpdates && (
+        <button
+          className={`source-row ${selectedSourceId === undefined ? "selected" : ""}`}
+          type="button"
+          aria-label="全部更新"
+          aria-pressed={selectedSourceId === undefined}
+          onClick={() => onSelect()}
+        >
+          <span className="source-avatar">全</span>
+          <span>全部更新</span>
+          {unread > 0 && <span className="count">{unread}</span>}
+        </button>
+      )}
       {loading && <p className="state-message" role="status">正在加载来源…</p>}
       {error && (
         <div className="error-message" role="alert">

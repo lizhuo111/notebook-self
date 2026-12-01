@@ -90,6 +90,7 @@ describe("ContentDetail", () => {
 
     await user.click(screen.getByRole("button", { name: "重新分析" }));
     expect(screen.getByText(/覆盖当前版本/)).toBeInTheDocument();
+    expect(screen.getByText(/手动议题归属/)).toBeInTheDocument();
     expect(apiClient.reanalyzeContent).not.toHaveBeenCalled();
     await user.click(screen.getByRole("button", { name: "确认覆盖并重新分析" }));
 
@@ -108,6 +109,48 @@ describe("ContentDetail", () => {
     await user.click(screen.getByRole("button", { name: "重新加载详情" }));
     expect(await screen.findByRole("heading", { name: detail.title })).toBeInTheDocument();
     expect(apiClient.markRead).toHaveBeenCalledTimes(1);
+  });
+
+  it("partitions viewpoints into current topic first and exposes per-viewpoint topic assignment", async () => {
+    const user = userEvent.setup();
+    const otherVp = {
+      ...viewpoint,
+      id: "vp-other",
+      topic_label: "其他议题观点",
+      statement: "这是属于其他议题的论点",
+      topic_ids: [],
+    };
+    const inTopicVp = {
+      ...viewpoint,
+      id: "vp-in-topic",
+      topic_label: "当前议题观点",
+      statement: "这是属于当前议题的论点",
+      topic_ids: ["topic-1"],
+    };
+    vi.mocked(apiClient.getContent).mockResolvedValue({
+      ...detail,
+      viewpoints: [otherVp, inTopicVp],
+    });
+    const onAssignVp = vi.fn();
+
+    render(
+      <ContentDetail
+        contentId={detail.id}
+        contextTopicId="topic-1"
+        contextTopicName="A股流动性"
+        onAssignViewpointTopic={onAssignVp}
+      />,
+    );
+
+    expect(await screen.findByText(/本议题「A股流动性」相关论点/)).toBeInTheDocument();
+    expect(screen.getByText(/本期视频其他论点/)).toBeInTheDocument();
+
+    const cards = screen.getAllByRole("article");
+    expect(cards[0]).toHaveTextContent("这是属于当前议题的论点");
+    expect(cards[1]).toHaveTextContent("这是属于其他议题的论点");
+
+    await user.click(screen.getAllByRole("button", { name: /议题/ })[0]);
+    expect(onAssignVp).toHaveBeenCalledWith(inTopicVp);
   });
 
   it("offers paragraph evidence for a legacy article transcript without segments", async () => {

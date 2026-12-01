@@ -1,7 +1,6 @@
 import { useState } from "react";
 
-import { apiClient } from "../api/client";
-import type { Evidence, Viewpoint, ViewpointComparison } from "../api/types";
+import type { Evidence, Viewpoint } from "../api/types";
 import { EvidenceLink } from "./EvidenceLink";
 import { ViewpointEditForm } from "./ViewpointEditForm";
 
@@ -10,22 +9,24 @@ interface ViewpointListProps {
   availableEvidence: Evidence[];
   platform: string;
   selectedViewpointId?: string;
+  contextTopicId?: string;
+  contextTopicName?: string;
   onLocate: (evidence: Evidence) => void;
   onChanged: () => void;
+  onAssignViewpointTopic?: (viewpoint: Viewpoint) => void;
 }
 
-function ViewpointDetails({ viewpoint, platform, onLocate, compact = false }: {
+function ViewpointDetails({ viewpoint, platform, onLocate }: {
   viewpoint: Viewpoint;
   platform: string;
   onLocate?: (evidence: Evidence) => void;
-  compact?: boolean;
 }) {
   const [showAllEvidence, setShowAllEvidence] = useState(false);
   const visibleEvidence = showAllEvidence ? viewpoint.evidence : viewpoint.evidence.slice(0, 1);
   const hiddenEvidenceCount = Math.max(viewpoint.evidence.length - visibleEvidence.length, 0);
 
   return (
-    <div className={compact ? "viewpoint-compact" : "viewpoint-primary"}>
+    <div className="viewpoint-primary">
       <div className="entry-labels">
         <span className={`tag ${viewpoint.type === "prediction" ? "prediction" : ""}`}>
           {viewpoint.type === "prediction" ? "未来研判" : "信息解读"}
@@ -64,86 +65,87 @@ function ViewpointDetails({ viewpoint, platform, onLocate, compact = false }: {
   );
 }
 
-function Comparison({ viewpoint, platform, onLocate }: {
-  viewpoint: Viewpoint;
-  platform: string;
-  onLocate: (evidence: Evidence) => void;
-}) {
-  const [comparison, setComparison] = useState<ViewpointComparison | null>(null);
-  const [open, setOpen] = useState(false);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  async function toggle() {
-    if (open) {
-      setOpen(false);
-      return;
-    }
-    setOpen(true);
-    setLoading(true);
-    setError(null);
-    try {
-      setComparison(await apiClient.getComparison(viewpoint.id));
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "观点比对暂不可用");
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  return (
-    <div className="detail-comparison">
-      <button type="button" className="text-button comparison-toggle" onClick={toggle} aria-expanded={open}>
-        {open ? "收起前后观点回溯" : "查看前后观点"}
-      </button>
-      {open && loading && <p className="muted">正在比对同主题观点…</p>}
-      {open && error && <p className="error-message" role="alert">{error}</p>}
-      {open && !loading && !error && !comparison && <p className="muted">暂无可比对的前期研判。</p>}
-      {open && comparison && (
-        <div className="comparison-columns">
-          <section className="comparison-card">
-            <h3>前期观点回溯</h3>
-            <ViewpointDetails viewpoint={comparison.previous} platform={platform} compact />
-          </section>
-          <section className="comparison-card">
-            <h3>本期观点</h3>
-            <ViewpointDetails viewpoint={comparison.current} platform={platform} onLocate={onLocate} compact />
-          </section>
-        </div>
-      )}
-    </div>
-  );
-}
-
-export function ViewpointList({ viewpoints, availableEvidence, platform, selectedViewpointId, onLocate, onChanged }: ViewpointListProps & { availableEvidence: Evidence[] }) {
+export function ViewpointList({
+  viewpoints,
+  availableEvidence,
+  platform,
+  selectedViewpointId,
+  contextTopicId,
+  contextTopicName,
+  onLocate,
+  onChanged,
+  onAssignViewpointTopic,
+}: ViewpointListProps) {
   const [editingId, setEditingId] = useState<string | null>(null);
   if (viewpoints.length === 0) {
     return <p className="state-message">尚无结构化观点。可在任务中心查看分析进度，或等待后台处理完成后重新加载。</p>;
   }
-  return (
-    <div className="viewpoint-list">
-      {viewpoints.map((viewpoint) => (
-        <article
-          id={`viewpoint-${viewpoint.id}`}
-          key={viewpoint.id}
-          className={`viewpoint-card ${selectedViewpointId === viewpoint.id ? "selected-viewpoint" : ""}`}
-          data-viewpoint-selected={selectedViewpointId === viewpoint.id}
-        >
-          {editingId === viewpoint.id ? (
-            <ViewpointEditForm viewpoint={viewpoint} availableEvidence={availableEvidence} onCancel={() => setEditingId(null)} onSaved={() => {
+
+  const inTopic = contextTopicId
+    ? viewpoints.filter((vp) => (vp.topic_ids ?? []).includes(contextTopicId))
+    : viewpoints;
+  const outsideTopic = contextTopicId
+    ? viewpoints.filter((vp) => !(vp.topic_ids ?? []).includes(contextTopicId))
+    : [];
+
+  function renderCard(viewpoint: Viewpoint, highlighted = false) {
+    const topicCount = (viewpoint.topic_ids ?? []).length;
+    return (
+      <article
+        id={`viewpoint-${viewpoint.id}`}
+        key={viewpoint.id}
+        className={`viewpoint-card ${selectedViewpointId === viewpoint.id ? "selected-viewpoint" : ""} ${highlighted ? "in-context-topic" : ""}`}
+        data-viewpoint-selected={selectedViewpointId === viewpoint.id}
+      >
+        {editingId === viewpoint.id ? (
+          <ViewpointEditForm
+            viewpoint={viewpoint}
+            availableEvidence={availableEvidence}
+            onCancel={() => setEditingId(null)}
+            onSaved={() => {
               setEditingId(null);
               onChanged();
-            }} />
-          ) : (
-            <>
-              <ViewpointDetails viewpoint={viewpoint} platform={platform} onLocate={onLocate} />
-              <button type="button" className="secondary-button" onClick={() => setEditingId(viewpoint.id)} disabled={viewpoint.evidence.length === 0}>编辑观点</button>
-              {viewpoint.evidence.length === 0 && <p className="form-note">编辑观点至少需要一条可验证证据。</p>}
-              {viewpoint.type === "prediction" && <Comparison viewpoint={viewpoint} platform={platform} onLocate={onLocate} />}
-            </>
-          )}
-        </article>
-      ))}
+            }}
+          />
+        ) : (
+          <>
+            <ViewpointDetails viewpoint={viewpoint} platform={platform} onLocate={onLocate} />
+            <div className="inline-actions viewpoint-card-actions">
+              <button
+                type="button"
+                className="secondary-button"
+                onClick={() => setEditingId(viewpoint.id)}
+                disabled={viewpoint.evidence.length === 0}
+              >编辑观点</button>
+              {onAssignViewpointTopic && (
+                <button
+                  type="button"
+                  className="text-button"
+                  onClick={() => onAssignViewpointTopic(viewpoint)}
+                >议题（{topicCount}）</button>
+              )}
+            </div>
+            {viewpoint.evidence.length === 0 && <p className="form-note">编辑观点至少需要一条可验证证据。</p>}
+          </>
+        )}
+      </article>
+    );
+  }
+
+  return (
+    <div className="viewpoint-list">
+      {contextTopicId && inTopic.length > 0 && (
+        <p className="detail-section-label">
+          本议题「{contextTopicName ?? "当前议题"}」相关论点（{inTopic.length}）
+        </p>
+      )}
+      {inTopic.map((vp) => renderCard(vp, Boolean(contextTopicId)))}
+      {contextTopicId && outsideTopic.length > 0 && (
+        <>
+          <p className="detail-section-label">本期视频其他论点（{outsideTopic.length}）</p>
+          {outsideTopic.map((vp) => renderCard(vp, false))}
+        </>
+      )}
     </div>
   );
 }
