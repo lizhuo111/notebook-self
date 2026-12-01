@@ -312,3 +312,78 @@ def test_setup_does_not_treat_official_anonymous_flag_as_configured(tmp_path):
         "llm_credentials_missing",
     }
     assert all("官方 API" in item.message for item in snapshot.recommendations)
+
+
+def test_anonymous_client_streams_sse_chat_completions():
+    captured_requests = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured_requests.append(request)
+        sse_body = "".join(
+            [
+                'data: {"choices":[{"delta":{"reasoning_content":"思考过程"}}]}\n\n',
+                'data: {"choices":[{"delta":{"content":"{\\"summary\\": \\"SSE"}}]}\n\n',
+                'data: {"choices":[{"delta":{"content":"流式摘要\\", \\"viewpoints\\": []}"}}]}\n\n',
+                'data: {"choices":[]}\n\n',
+                "data: [DONE]\n\n",
+            ]
+        )
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream; charset=utf-8"},
+            content=sse_body.encode("utf-8"),
+        )
+
+    client = AnonymousOpenAICompatibleClient(
+        base_url="https://service.example.test/v1",
+        timeout=30,
+        transport=httpx.MockTransport(handler),
+    )
+    analysis = OpenAICompatibleProvider(client, "llm-stream-test").analyze(
+        AnalysisRequest(
+            title="流式测试",
+            author="测试作者",
+            platform="test",
+            published_at=None,
+            document=EvidenceDocument(items=[EvidenceItem(evidence_id="segment:0", text="原文")]),
+        )
+    )
+
+    assert analysis.summary == "SSE流式摘要"
+    assert analysis.viewpoints == []
+    body = json.loads(captured_requests[0].content)
+    assert body["stream"] is True
+    assert body["model"] == "llm-stream-test"
+    client.close()
+
+
+def test_anonymous_client_streaming_rejects_invalid_sse_payload_and_http_errors():
+    seen_bodies = []
+
+    def bad_sse_handler(request: httpx.Request) -> httpx.Response:
+        seen_bodies.append(json.loads(request.content))
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            content=b'data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: {bad-json\n\n',
+        )
+
+    bad_sse = AnonymousOpenAICompatibleClient(
+        base_url="https://service.example.test/v1",
+        transport=httpx.MockTransport(bad_sse_handler),
+    )
+    stream = bad_sse.chat.completions.create(model="test", messages=[], stream=True)
+    assert seen_bodies[-1]["stream"] is True
+    with pytest.raises(OpenAICompatibleResponseError, match="JSON"):
+        list(stream)
+    bad_sse.close()
+
+    http_err = AnonymousOpenAICompatibleClient(
+        base_url="https://service.example.test/v1",
+        transport=httpx.MockTransport(lambda _: httpx.Response(500, json={"error": "upstream"})),
+    )
+    with pytest.raises(httpx.HTTPStatusError) as captured:
+        http_err.chat.completions.create(model="test", messages=[], stream=True)
+    assert captured.value.response.status_code == 500
+    http_err.close()
+

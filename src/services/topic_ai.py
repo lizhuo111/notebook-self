@@ -29,7 +29,7 @@ from src.schemas.research_topics import (
 )
 from src.services.research_topics import ResearchTopicNotFoundError
 
-CLASSIFICATION_BATCH_SIZE = 30
+CLASSIFICATION_BATCH_SIZE = 80
 SYNTHESIS_MAX_VIEWPOINTS = 60
 
 

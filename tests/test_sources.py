@@ -99,7 +99,8 @@ def test_discovery_skips_unavailable_without_blocking(service, adapter, principa
         assert session.query(LibraryItem).count() == 6
 
 
-def test_discovery_keeps_selected_lookback_across_syncs(service, adapter, principal, now):
+def test_discovery_keeps_selected_lookback_across_syncs(service, adapter, principal, now, monkeypatch):
+    monkeypatch.setattr("src.services.sources.subscriptions.utcnow", lambda: now)
     subscription, _ = service.subscribe_with_job(
         principal, "https://www.youtube.com/@macro", lookback_days=7,
     )

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import json
 import mimetypes
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -37,6 +39,70 @@ def _anonymous_base_url(value: str) -> str:
         return urlunsplit((parsed.scheme.lower(), netloc, parsed.path.rstrip("/"), "", ""))
     except (TypeError, ValueError) as error:
         raise ValueError("匿名 OpenAI 兼容服务需要有效的 http(s) base URL") from error
+
+
+class _AnonymousChatStream:
+    def __init__(self, stream_cm, response: httpx.Response):
+        self._stream_cm = stream_cm
+        self._response = response
+        self._closed = False
+
+    def close(self) -> None:
+        if not self._closed:
+            self._closed = True
+            self._stream_cm.__exit__(None, None, None)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        if not self._closed:
+            self._closed = True
+            self._stream_cm.__exit__(exc_type, exc, tb)
+
+    def __iter__(self):
+        try:
+            for raw_line in self._response.iter_lines():
+                line = raw_line.strip()
+                if not line or line.startswith(":") or not line.startswith("data:"):
+                    continue
+                payload = line[5:].strip()
+                if not payload:
+                    continue
+                if payload == "[DONE]":
+                    break
+                try:
+                    data = json.loads(payload)
+                except ValueError as error:
+                    raise OpenAICompatibleResponseError("OpenAI 兼容流式响应包含无效 JSON") from error
+                if not isinstance(data, dict):
+                    raise OpenAICompatibleResponseError("OpenAI 兼容流式响应 JSON 顶层不是对象")
+                yield self._parse_chunk(data)
+        finally:
+            self.close()
+
+    @staticmethod
+    def _parse_chunk(data: dict[str, Any]) -> SimpleNamespace:
+        raw_choices = data.get("choices")
+        choices = []
+        if isinstance(raw_choices, list):
+            for raw_choice in raw_choices:
+                if not isinstance(raw_choice, dict):
+                    continue
+                delta = raw_choice.get("delta")
+                content = delta.get("content") if isinstance(delta, dict) else None
+                choices.append(
+                    SimpleNamespace(
+                        delta=SimpleNamespace(content=content),
+                        finish_reason=raw_choice.get("finish_reason"),
+                    )
+                )
+        return SimpleNamespace(
+            id=data.get("id"),
+            created=data.get("created"),
+            model=data.get("model"),
+            choices=choices,
+        )
 
 
 class AnonymousOpenAICompatibleClient:
@@ -98,14 +164,39 @@ class AnonymousOpenAICompatibleClient:
         return self._post("/audio/transcriptions", files=parts)
 
     def _create_chat_completion(self, **kwargs):
-        data = self._post(
-            "/chat/completions",
-            json={
-                "model": kwargs["model"],
-                "messages": kwargs["messages"],
-                "response_format": kwargs.get("response_format") or {"type": "json_object"},
-            },
+        payload: dict[str, Any] = {
+            "model": kwargs["model"],
+            "messages": kwargs["messages"],
+            "response_format": kwargs.get("response_format") or {"type": "json_object"},
+        }
+        if not kwargs.get("stream"):
+            data = self._post("/chat/completions", json=payload)
+            return self._parse_chat_response(data)
+
+        payload["stream"] = True
+        stream_cm = self._http.stream(
+            "POST",
+            f"{self.base_url}/chat/completions",
+            json=payload,
+            headers={"Accept": "text/event-stream, application/json"},
         )
+        response = stream_cm.__enter__()
+        try:
+            response.raise_for_status()
+            content_type = response.headers.get("content-type", "").lower()
+            if "text/event-stream" in content_type:
+                return _AnonymousChatStream(stream_cm, response)
+            response.read()
+            try:
+                data = response.json()
+            except ValueError as error:
+                raise OpenAICompatibleResponseError("OpenAI 兼容服务返回的不是有效 JSON") from error
+            if not isinstance(data, dict):
+                raise OpenAICompatibleResponseError("OpenAI 兼容服务返回的 JSON 顶层不是对象")
+        except BaseException:
+            stream_cm.__exit__(*sys.exc_info())
+            raise
+        stream_cm.__exit__(None, None, None)
         return self._parse_chat_response(data)
 
     @staticmethod

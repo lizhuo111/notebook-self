@@ -416,3 +416,91 @@ def test_reconcile_batch_skips_deleted_viewpoints_and_deleted_topics_without_fk_
     with factory() as session:
         assert session.scalars(select(ViewpointTopic)).all() == []
     db_engine.dispose()
+
+
+def test_openai_classify_topics_single_topic_uses_short_indices_and_matched_array():
+    from types import SimpleNamespace
+    from src.adapters.llm.openai_compatible import OpenAICompatibleProvider
+    from src.schemas.analysis import AnalysisValidationError
+    from src.schemas.research_topics import (
+        ClassificationTopicInput,
+        ClassificationViewpointInput,
+        TopicClassificationRequest,
+    )
+
+    t1 = uuid4()
+    v1, v2, v3 = uuid4(), uuid4(), uuid4()
+    captured = []
+
+    class FakeCompletions:
+        def __init__(self, payload: str):
+            self.payload = payload
+
+        def create(self, **kwargs):
+            captured.append(kwargs)
+            return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=self.payload))])
+
+    req = TopicClassificationRequest(
+        topics=[ClassificationTopicInput(id=t1, name="A股", description="融资融券与稳市")],
+        viewpoints=[
+            ClassificationViewpointInput(id=v1, content_title="视频1", topic_label="保证金下调", statement="杠杆提升"),
+            ClassificationViewpointInput(id=v2, content_title="视频2", topic_label="巴西政治", statement="南美循环"),
+            ClassificationViewpointInput(id=v3, content_title="视频3", topic_label="非银流动性", statement="央行工具箱"),
+        ],
+    )
+    client = SimpleNamespace(chat=SimpleNamespace(completions=FakeCompletions('{"matched": [1, 3]}')))
+    result = OpenAICompatibleProvider(client, "deepseek-v4.1-flash-1017").classify_topics(req)
+
+    user_msg = captured[0]["messages"][1]["content"]
+    assert str(t1) not in user_msg
+    assert str(v1) not in user_msg
+    assert {a.viewpoint_id: a.topic_ids for a in result.assignments} == {v1: [t1], v3: [t1]}
+
+    bad_client = SimpleNamespace(chat=SimpleNamespace(completions=FakeCompletions('{"matched": [99]}')))
+    with pytest.raises(AnalysisValidationError):
+        OpenAICompatibleProvider(bad_client, "deepseek-v4.1-flash-1017").classify_topics(req)
+
+
+def test_openai_classify_topics_multi_topic_uses_short_indices_and_only_matched_entries():
+    from types import SimpleNamespace
+    from src.adapters.llm.openai_compatible import OpenAICompatibleProvider
+    from src.schemas.analysis import AnalysisValidationError
+    from src.schemas.research_topics import (
+        ClassificationTopicInput,
+        ClassificationViewpointInput,
+        TopicClassificationRequest,
+    )
+
+    t1, t2 = uuid4(), uuid4()
+    v1, v2 = uuid4(), uuid4()
+    captured = []
+
+    class FakeCompletions:
+        def __init__(self, payload: str):
+            self.payload = payload
+
+        def create(self, **kwargs):
+            captured.append(kwargs)
+            return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=self.payload))])
+
+    req = TopicClassificationRequest(
+        topics=[
+            ClassificationTopicInput(id=t1, name="A股", description="流动性"),
+            ClassificationTopicInput(id=t2, name="内需", description="消费与财政"),
+        ],
+        viewpoints=[
+            ClassificationViewpointInput(id=v1, content_title="视频1", topic_label="巴西", statement="南美政治"),
+            ClassificationViewpointInput(id=v2, content_title="视频2", topic_label="稳市与内需", statement="双轮驱动"),
+        ],
+    )
+    client = SimpleNamespace(chat=SimpleNamespace(completions=FakeCompletions('{"matches": {"2": [1, 2]}}')))
+    result = OpenAICompatibleProvider(client, "deepseek-v4.1-flash-1017").classify_topics(req)
+
+    user_msg = captured[0]["messages"][1]["content"]
+    assert str(t1) not in user_msg
+    assert str(v2) not in user_msg
+    assert {a.viewpoint_id: a.topic_ids for a in result.assignments} == {v2: [t1, t2]}
+
+    bad_client = SimpleNamespace(chat=SimpleNamespace(completions=FakeCompletions('{"matches": {"2": [9]}}')))
+    with pytest.raises(AnalysisValidationError):
+        OpenAICompatibleProvider(bad_client, "deepseek-v4.1-flash-1017").classify_topics(req)
