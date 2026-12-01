@@ -56,7 +56,8 @@ def test_update_overwrites_current_row_without_history_and_preserves_original(vi
         assert evidence.end_ms == 1000
         assert session.get(Transcript, transcript_id).text == "原始转写"
         brief = session.scalar(select(DailyBrief))
-        assert brief.is_stale is True
+        assert brief is not None
+        assert brief.is_stale is False
     with factory() as session:
         assert session.get(type(content), content.id).canonical_url == original_url
 

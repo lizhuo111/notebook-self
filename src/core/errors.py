@@ -26,3 +26,7 @@ class DomainValidationError(AppError, ValueError):
 
 class UpstreamUnavailableError(AppError, RuntimeError):
     status_code = 502
+
+
+class FeatureDisabledError(AppError, RuntimeError):
+    status_code = 410

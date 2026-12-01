@@ -121,17 +121,10 @@ def test_public_api_pipeline_edit_and_persistence(workspace):
     assert article["viewpoints"][0]["evidence"][0]["evidence_key"] == "paragraph:0"
     assert article["viewpoints"][0]["evidence"][0]["paragraph_index"] == 0
 
-    queued = workspace.client.post(f"/api/v1/briefs/{BRIEF_DATE}/refresh")
-    assert queued.status_code == 202
-    workspace.drain()
-    brief = workspace.client.get(f"/api/v1/briefs/{BRIEF_DATE}").json()
-    assert brief["status"] == "ready"
-    assert brief["content_count"] == 3
-    assert brief["highlights"] == [{
-        "text": "财政政策仍有支持空间",
-        "content_id": video_id,
-        "viewpoint_id": detail["viewpoints"][0]["id"],
-    }]
+    retired_refresh = workspace.client.post(f"/api/v1/briefs/{BRIEF_DATE}/refresh")
+    assert retired_refresh.status_code == 410
+    retired_get = workspace.client.get(f"/api/v1/briefs/{BRIEF_DATE}")
+    assert retired_get.status_code == 410
 
     viewpoint = detail["viewpoints"][0]
     assert viewpoint["evidence"][0]["evidence_key"] == "segment:0"
@@ -142,7 +135,6 @@ def test_public_api_pipeline_edit_and_persistence(workspace):
     )
     assert response.status_code == 200
     assert response.json()["edited_by_user"] is True
-    assert workspace.client.get(f"/api/v1/briefs/{BRIEF_DATE}").json()["status"] == "stale"
     assert workspace.client.post(f"/api/v1/contents/{video_id}/reanalyze", json={"force": False}).status_code == 409
     assert workspace.client.post(f"/api/v1/contents/{video_id}/reanalyze", json={"force": True}).status_code == 202
     workspace.drain()

@@ -143,8 +143,8 @@ def test_analysis_replaces_current_result_and_invalidates_publication_day_brief(
         assert evidence.quote == "财政政策"
         assert evidence.source_url == content.canonical_url
         brief = session.scalar(select(DailyBrief))
-        assert brief.is_stale is True
-        assert brief.status == "stale"
+        assert brief is not None
+        assert brief.is_stale is False
 
 
 def test_user_edited_viewpoint_requires_force_before_replacement(analysis_setup):

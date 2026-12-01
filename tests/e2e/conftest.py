@@ -270,7 +270,6 @@ def workspace(tmp_path, monkeypatch):
     monkeypatch.setattr("src.services.sources.importers.utcnow", fixed_now)
     monkeypatch.setattr("src.services.imports.utcnow", fixed_now)
     monkeypatch.setattr("src.services.content_queries.utcnow", fixed_now)
-    monkeypatch.setattr("src.services.briefs.utcnow", fixed_now)
     environment = Workspace(tmp_path)
     yield environment
     environment.close()
@@ -282,17 +281,13 @@ def seeded_workspace(workspace):
     video = workspace.client.post("/api/v1/imports/video", json={"url": VIDEO_URL}).json()
     article = workspace.client.post("/api/v1/imports/wechat", json={"urls": [ARTICLE_URL]}).json()[0]["content"]
     workspace.drain()
-    brief_job = workspace.client.post(f"/api/v1/briefs/{BRIEF_DATE}/refresh").json()
-    workspace.drain()
     detail = workspace.client.get(f"/api/v1/contents/{video['id']}").json()
-    assert workspace.client.get(f"/api/v1/briefs/{BRIEF_DATE}").json()["status"] == "ready"
     return {
         "workspace": workspace,
         "source": source,
         "video": video,
         "article": article,
         "viewpoint": detail["viewpoints"][0],
-        "brief_job": brief_job,
     }
 
 

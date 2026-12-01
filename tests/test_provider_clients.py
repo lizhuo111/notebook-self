@@ -214,20 +214,13 @@ def test_analysis_and_brief_services_use_independent_llm_settings(monkeypatch):
     analysis = AnalysisService()
     analysis_provider = analysis._get_provider()
 
-    monkeypatch.setattr("src.services.briefs.get_settings", lambda: settings)
-    monkeypatch.setattr("src.services.briefs.create_openai_compatible_client", factory)
-    brief = BriefService()
-    brief_provider = brief._get_provider()
-
     assert analysis_provider.client is sentinel
-    assert brief_provider.client is sentinel
-    assert analysis_provider.model == brief_provider.model == "free-test-model"
-    assert len(calls) == 2
-    for call in calls:
-        assert call["api_key"] is None
-        assert call["base_url"] == "https://llm.example.test/v1"
-        assert call["allow_anonymous"] is True
-        assert call["timeout"] == 37
+    assert analysis_provider.model == "free-test-model"
+    assert len(calls) == 1
+    assert calls[0]["api_key"] is None
+    assert calls[0]["base_url"] == "https://llm.example.test/v1"
+    assert calls[0]["allow_anonymous"] is True
+    assert calls[0]["timeout"] == 37
 
 
 def test_analysis_service_rejects_missing_credentials_without_fake_key(monkeypatch):

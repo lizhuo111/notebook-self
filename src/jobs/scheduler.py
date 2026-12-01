@@ -67,17 +67,6 @@ class Scheduler:
                     run_after=now,
                 )
             )
-        for user in {user.id: user for _, user in rows}.values():
-            principal = Principal(user_id=user.id, display_name=user.display_name)
-            jobs.append(
-                self.job_service.enqueue(
-                    principal,
-                    "brief",
-                    f"brief:{user.id}:{local_now.date().isoformat()}",
-                    payload={"brief_date": local_now.date().isoformat()},
-                    run_after=now + timedelta(minutes=2),
-                )
-            )
         return jobs
 
     def enqueue_manual(
