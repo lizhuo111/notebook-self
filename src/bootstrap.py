@@ -37,6 +37,7 @@ from src.services.health import RuntimeHealth
 from src.services.imports import ImportService
 from src.services.media import MediaService
 from src.services.platform_auth import PlatformAuthService
+from src.services.research_topics import ResearchTopicService
 from src.services.setup import SetupService
 from src.services.sources import SourceService
 from src.services.transcripts import TranscriptionService
@@ -55,6 +56,7 @@ class ApplicationServices:
     content_query_service: ContentQueryService
     brief_service: BriefService
     batch_service: BatchService
+    research_topic_service: ResearchTopicService
     media_service: MediaService
     transcription_service: TranscriptionService
     setup_service: SetupService
@@ -131,6 +133,7 @@ def build_services(
     )
     briefs = BriefService(session_factory, brief_provider, jobs, settings.timezone, settings=settings)
     batches = BatchService(session_factory, media, timezone_name=settings.timezone)
+    research_topics = ResearchTopicService(session_factory, jobs, timezone_name=settings.timezone)
     setup_service = SetupService(settings)
     platform_auth_service = PlatformAuthService(session_store)
     bilibili_qr_service = BilibiliQRService(session_store)
@@ -164,6 +167,7 @@ def build_services(
         ),
         brief_service=briefs,
         batch_service=batches,
+        research_topic_service=research_topics,
         media_service=media,
         transcription_service=transcription,
         setup_service=setup_service,
