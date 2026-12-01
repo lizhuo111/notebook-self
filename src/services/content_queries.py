@@ -24,6 +24,7 @@ from src.db.models import (
     Transcript,
     TranscriptSegment,
     Viewpoint,
+    ViewpointTopic,
 )
 from src.db.session import get_default_session_factory
 from src.jobs.progress import JobProgressTracker, default_progress_tracker
@@ -321,6 +322,7 @@ class ContentQueryService:
                 Viewpoint.user_id == principal.user_id,
                 Viewpoint.content_id == content.id,
             )
+            session.execute(delete(ViewpointTopic).where(ViewpointTopic.viewpoint_id.in_(viewpoint_ids)))
             session.execute(delete(Evidence).where(Evidence.viewpoint_id.in_(viewpoint_ids)))
             session.execute(
                 delete(Viewpoint).where(

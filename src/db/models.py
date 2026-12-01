@@ -190,6 +190,7 @@ class Analysis(Base):
     user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), index=True)
     content_id: Mapped[UUID] = mapped_column(ForeignKey("contents.id"), index=True)
     summary: Mapped[str] = mapped_column(Text, default="")
+    core_takeaway: Mapped[str | None] = mapped_column(Text, nullable=True)
     provider: Mapped[str] = mapped_column(String(100))
     model: Mapped[str] = mapped_column(String(200))
     prompt_version: Mapped[str] = mapped_column(String(50))
@@ -297,5 +298,41 @@ class DailyBrief(Base):
     is_stale: Mapped[bool] = mapped_column(Boolean, default=False)
     last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     generated_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, onupdate=utcnow)
+
+
+class ResearchTopic(Base):
+    __tablename__ = "research_topics"
+    __table_args__ = (
+        UniqueConstraint("user_id", "normalized_name", name="uq_research_topic_user_name"),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), index=True)
+    name: Mapped[str] = mapped_column(String(120))
+    normalized_name: Mapped[str] = mapped_column(String(120))
+    description: Mapped[str] = mapped_column(Text, default="")
+    sort_order: Mapped[int] = mapped_column(Integer, default=0)
+    synthesis_summary: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    synthesis_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    synthesis_generated_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, onupdate=utcnow)
+
+
+class ViewpointTopic(Base):
+    __tablename__ = "viewpoint_topics"
+    __table_args__ = (
+        UniqueConstraint("user_id", "viewpoint_id", "topic_id", name="uq_viewpoint_topic"),
+        Index("ix_viewpoint_topics_user_topic_active", "user_id", "topic_id", "excluded"),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), index=True)
+    viewpoint_id: Mapped[UUID] = mapped_column(ForeignKey("viewpoints.id", ondelete="CASCADE"), index=True)
+    topic_id: Mapped[UUID] = mapped_column(ForeignKey("research_topics.id", ondelete="CASCADE"), index=True)
+    assigned_by: Mapped[str] = mapped_column(String(16), default="ai")
+    excluded: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, onupdate=utcnow)

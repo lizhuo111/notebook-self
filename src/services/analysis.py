@@ -18,6 +18,7 @@ from src.db.models import (
     Evidence,
     IngestionBatch,
     Viewpoint,
+    ViewpointTopic,
 )
 from src.db.session import get_default_session_factory
 from src.domain.evidence import (
@@ -234,6 +235,7 @@ class AnalysisService:
                 session.flush()
             else:
                 old_viewpoint_ids = select(Viewpoint.id).where(Viewpoint.analysis_id == analysis.id)
+                session.execute(delete(ViewpointTopic).where(ViewpointTopic.viewpoint_id.in_(old_viewpoint_ids)))
                 session.execute(delete(Evidence).where(Evidence.viewpoint_id.in_(old_viewpoint_ids)))
                 session.execute(delete(Viewpoint).where(Viewpoint.analysis_id == analysis.id))
                 session.flush()

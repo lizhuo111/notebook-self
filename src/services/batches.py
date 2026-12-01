@@ -18,6 +18,7 @@ from src.db.models import (
     Source,
     Subscription,
     Viewpoint,
+    ViewpointTopic,
 )
 from src.db.session import get_default_session_factory
 from src.schemas.auth import Principal
@@ -281,6 +282,7 @@ class BatchService:
                         Viewpoint.user_id == principal.user_id,
                         Viewpoint.content_id.in_(batch_content_ids),
                     )
+                    session.execute(delete(ViewpointTopic).where(ViewpointTopic.viewpoint_id.in_(viewpoint_ids)))
                     session.execute(delete(Evidence).where(Evidence.viewpoint_id.in_(viewpoint_ids)))
                     session.execute(
                         delete(Viewpoint).where(
