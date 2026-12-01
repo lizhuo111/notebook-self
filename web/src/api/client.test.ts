@@ -179,6 +179,29 @@ describe("apiClient", () => {
     expect(fetcher).toHaveBeenCalledWith("/api/v1/health", expect.objectContaining({ credentials: "same-origin" }));
   });
 
+  it("calls research topics, timeline, synthesis, pool, and assignment endpoints", async () => {
+    const fetcher = vi.fn(async () => new Response(JSON.stringify({}), { status: 200 }));
+    vi.stubGlobal("fetch", fetcher);
+
+    await apiClient.listResearchTopics();
+    await apiClient.createResearchTopic({ name: "A股流动性", description: "两融" });
+    await apiClient.getResearchTopicTimeline("t-1", { month: "2026-11", onlyPredictions: true });
+    await apiClient.synthesizeResearchTopic("t-1", true);
+    await apiClient.listPoolVideos({ assignment: "unassigned", q: "短剧" });
+    await apiClient.assignContentTopic("c-1", "t-1");
+    await apiClient.unassignViewpointTopic("vp-1", "t-1");
+
+    expect(fetcher.mock.calls.map(([path, init]) => [String(path), init?.method ?? "GET"])).toEqual([
+      ["/api/v1/research-topics", "GET"],
+      ["/api/v1/research-topics", "POST"],
+      ["/api/v1/research-topics/t-1/timeline?month=2026-11&only_predictions=true", "GET"],
+      ["/api/v1/research-topics/t-1/synthesize", "POST"],
+      ["/api/v1/pool/videos?assignment=unassigned&q=%E7%9F%AD%E5%89%A7", "GET"],
+      ["/api/v1/contents/c-1/research-topics/t-1", "PUT"],
+      ["/api/v1/viewpoints/vp-1/research-topics/t-1", "DELETE"],
+    ]);
+  });
+
   it("reports malformed success responses as a readable failure", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response("not-json", { status: 200 })));
 

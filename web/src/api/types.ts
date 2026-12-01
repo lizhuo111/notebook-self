@@ -46,6 +46,7 @@ export interface Viewpoint {
   edited_by_user: boolean;
   updated_at: string;
   evidence: Evidence[];
+  topic_ids?: string[];
 }
 
 export interface Content {
@@ -61,6 +62,10 @@ export interface Content {
   availability: string;
   availability_reason: string | null;
   summary: string | null;
+  core_takeaway?: string | null;
+  topic_ids?: string[];
+  active_job_stage?: string | null;
+  active_job_progress?: number | null;
   viewpoints: Viewpoint[];
   unread: boolean;
   added_at: string;
@@ -96,6 +101,7 @@ export interface ContentDetail extends Content {
   analysis: {
     id: string;
     summary: string;
+    core_takeaway?: string | null;
     provider: string;
     model: string;
     prompt_version: string;
@@ -442,6 +448,97 @@ export interface ViewpointFeedItem extends Viewpoint {
   content_title: string;
   published_at: string | null;
   canonical_url: string;
+}
+
+export interface ResearchTopicBriefRef {
+  id: string;
+  name: string;
+}
+
+export interface ResearchTopic {
+  id: string;
+  name: string;
+  description: string;
+  sort_order: number;
+  video_count: number;
+  viewpoint_count: number;
+  backfill_running: boolean;
+  synthesis_generated_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ResearchTopicMutationResponse {
+  topic: ResearchTopic;
+  backfill_job_id: string | null;
+}
+
+export interface TopicSourceOption {
+  source_id: string;
+  source_name: string;
+  platform: string;
+  video_count: number;
+}
+
+export interface TopicSynthesisItem {
+  label: string;
+  text: string;
+  viewpoint_ids: string[];
+}
+
+export interface TopicSynthesis {
+  items: TopicSynthesisItem[];
+  model: string;
+  provider: string;
+  generated_at: string;
+  is_stale: boolean;
+}
+
+export interface TopicTimelineNode {
+  content_id: string;
+  source_id: string;
+  source_name: string;
+  platform: string;
+  title: string;
+  published_at: string | null;
+  headline: string;
+  has_prediction: boolean;
+  viewpoint_count: number;
+  primary_viewpoint_id: string;
+  topic_viewpoint_ids: string[];
+  all_viewpoint_count: number;
+  other_topic_ids: string[];
+}
+
+export interface TopicTimelineResponse {
+  topic: ResearchTopic;
+  items: TopicTimelineNode[];
+  next_cursor: string | null;
+  available_months: string[];
+  available_sources: TopicSourceOption[];
+  synthesis: TopicSynthesis | null;
+}
+
+export type PoolAssignmentFilter = "all" | "unassigned" | "assigned";
+
+export interface PoolVideoItem {
+  content_id: string;
+  source_id: string;
+  source_name: string;
+  platform: string;
+  title: string;
+  published_at: string | null;
+  headline: string;
+  has_prediction: boolean;
+  viewpoint_count: number;
+  topics: ResearchTopicBriefRef[];
+}
+
+export interface PoolVideoPage {
+  items: PoolVideoItem[];
+  next_cursor: string | null;
+  total_count: number;
+  unassigned_count: number;
 }
 
 export type ViewpointUpdate = Pick<Viewpoint,

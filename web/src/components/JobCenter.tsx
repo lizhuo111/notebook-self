@@ -11,6 +11,8 @@ const runningStageLabels: Record<string, string> = {
   download: "正在下载",
   transcribe: "正在转录",
   analyze: "正在总结",
+  classify_topics: "正在归类议题",
+  backfill_topic: "正在回扫历史观点",
   brief: "正在生成简报",
 };
 
@@ -19,6 +21,8 @@ const queuedStageLabels: Record<string, string> = {
   download: "等待下载",
   transcribe: "等待转录",
   analyze: "等待总结",
+  classify_topics: "等待归类议题",
+  backfill_topic: "等待回扫历史",
   brief: "等待生成简报",
 };
 
@@ -27,6 +31,8 @@ const failedStageLabels: Record<string, string> = {
   download: "下载失败",
   transcribe: "转录失败",
   analyze: "总结失败",
+  classify_topics: "议题归类失败",
+  backfill_topic: "历史回扫失败",
   brief: "生成简报失败",
 };
 
@@ -35,6 +41,8 @@ const fallbackTitles: Record<string, string> = {
   download: "下载视频音频",
   transcribe: "语音转录",
   analyze: "观点总结",
+  classify_topics: "议题自动归类",
+  backfill_topic: "议题历史回扫",
   brief: "每日简报",
 };
 

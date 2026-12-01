@@ -22,7 +22,12 @@ import { useContents } from "../hooks/useContents";
 import { useQueueSummary } from "../hooks/useQueueSummary";
 import { workspacePath } from "../routes";
 
-export function WorkspacePage() {
+interface WorkspacePageProps {
+  mode?: "topics" | "bloggers";
+  pool?: boolean;
+}
+
+export function WorkspacePage(_props: WorkspacePageProps = {}) {
   const { sourceId, contentId } = useParams();
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();

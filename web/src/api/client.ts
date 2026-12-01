@@ -12,14 +12,20 @@ import type {
   JobStatus,
   PlatformAuthStatus,
   PlatformName,
+  PoolAssignmentFilter,
+  PoolVideoPage,
   QueueSummary,
   RangeAnalyzeResponse,
   RangePreviewResponse,
+  ResearchTopic,
+  ResearchTopicMutationResponse,
   SetupProbeResult,
   SetupProbeTarget,
   SetupStatus,
   Source,
   TopicSummary,
+  TopicSynthesis,
+  TopicTimelineResponse,
   ViewpointComparison,
   ViewpointFeedItem,
   ViewpointType,
@@ -216,4 +222,92 @@ export const apiClient = {
   importZhihuAnswers: (name: string) =>
     post<ZhihuAnswersImportResult>("/imports/zhihu/answers", { name, limit: 20 }),
   importLocal: (body: FormData) => apiRequest<ImportedContent>("/imports/local", { method: "POST", body }),
+  listResearchTopics: () => apiRequest<ResearchTopic[]>("/research-topics"),
+  createResearchTopic: (payload: {
+    name: string;
+    description?: string;
+    seedContentId?: string;
+    seedViewpointId?: string;
+    autoBackfill?: boolean;
+  }) =>
+    post<ResearchTopicMutationResponse>("/research-topics", {
+      name: payload.name,
+      description: payload.description ?? "",
+      ...(payload.seedContentId ? { seed_content_id: payload.seedContentId } : {}),
+      ...(payload.seedViewpointId ? { seed_viewpoint_id: payload.seedViewpointId } : {}),
+      auto_backfill: payload.autoBackfill ?? true,
+    }),
+  updateResearchTopic: (
+    topicId: string,
+    payload: { name?: string; description?: string; sortOrder?: number; rescan?: boolean },
+  ) =>
+    apiRequest<ResearchTopicMutationResponse>(`/research-topics/${encodeURIComponent(topicId)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        ...(payload.name !== undefined ? { name: payload.name } : {}),
+        ...(payload.description !== undefined ? { description: payload.description } : {}),
+        ...(payload.sortOrder !== undefined ? { sort_order: payload.sortOrder } : {}),
+        rescan: Boolean(payload.rescan),
+      }),
+    }),
+  deleteResearchTopic: (topicId: string) =>
+    apiRequest<{ id: string; deleted: boolean }>(`/research-topics/${encodeURIComponent(topicId)}`, {
+      method: "DELETE",
+    }),
+  backfillResearchTopic: (topicId: string) =>
+    post<Job>(`/research-topics/${encodeURIComponent(topicId)}/backfill`, {}),
+  getResearchTopicTimeline: (
+    topicId: string,
+    filters: { sourceId?: string; month?: string; onlyPredictions?: boolean; cursor?: string; limit?: number } = {},
+  ) => {
+    const parameters = new URLSearchParams();
+    if (filters.sourceId) parameters.set("source_id", filters.sourceId);
+    if (filters.month) parameters.set("month", filters.month);
+    if (filters.onlyPredictions) parameters.set("only_predictions", "true");
+    if (filters.cursor) parameters.set("cursor", filters.cursor);
+    if (filters.limit) parameters.set("limit", String(filters.limit));
+    const query = parameters.toString();
+    return apiRequest<TopicTimelineResponse>(
+      `/research-topics/${encodeURIComponent(topicId)}/timeline${query ? `?${query}` : ""}`,
+    );
+  },
+  synthesizeResearchTopic: (topicId: string, force = false) =>
+    post<TopicSynthesis>(`/research-topics/${encodeURIComponent(topicId)}/synthesize`, { force }),
+  listPoolVideos: (filters: {
+    assignment?: PoolAssignmentFilter;
+    sourceId?: string;
+    q?: string;
+    cursor?: string;
+    limit?: number;
+  } = {}) => {
+    const parameters = new URLSearchParams();
+    if (filters.assignment) parameters.set("assignment", filters.assignment);
+    if (filters.sourceId) parameters.set("source_id", filters.sourceId);
+    if (filters.q) parameters.set("q", filters.q);
+    if (filters.cursor) parameters.set("cursor", filters.cursor);
+    if (filters.limit) parameters.set("limit", String(filters.limit));
+    const query = parameters.toString();
+    return apiRequest<PoolVideoPage>(`/pool/videos${query ? `?${query}` : ""}`);
+  },
+  assignContentTopic: (contentId: string, topicId: string) =>
+    apiRequest<{ content_id: string; topic_id: string; assigned_viewpoints: number }>(
+      `/contents/${encodeURIComponent(contentId)}/research-topics/${encodeURIComponent(topicId)}`,
+      { method: "PUT" },
+    ),
+  unassignContentTopic: (contentId: string, topicId: string) =>
+    apiRequest<{ content_id: string; topic_id: string; excluded_viewpoints: number }>(
+      `/contents/${encodeURIComponent(contentId)}/research-topics/${encodeURIComponent(topicId)}`,
+      { method: "DELETE" },
+    ),
+  assignViewpointTopic: (viewpointId: string, topicId: string) =>
+    apiRequest<{ viewpoint_id: string; topic_id: string; excluded: boolean }>(
+      `/viewpoints/${encodeURIComponent(viewpointId)}/research-topics/${encodeURIComponent(topicId)}`,
+      { method: "PUT" },
+    ),
+  unassignViewpointTopic: (viewpointId: string, topicId: string) =>
+    apiRequest<{ viewpoint_id: string; topic_id: string; excluded: boolean }>(
+      `/viewpoints/${encodeURIComponent(viewpointId)}/research-topics/${encodeURIComponent(topicId)}`,
+      { method: "DELETE" },
+    ),
 };
