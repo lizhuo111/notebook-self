@@ -50,7 +50,7 @@ class AnalyzeHandler:
                 self.job_service.enqueue(
                     principal,
                     "classify_topics",
-                    f"classify_topics:{job.content_id}:{topics_hash}",
+                    f"classify_topics:{job.content_id}:{job.id}:{topics_hash}",
                     content_id=job.content_id,
                     batch_id=job.batch_id,
                 )

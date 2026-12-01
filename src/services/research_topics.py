@@ -309,14 +309,14 @@ class ResearchTopicService:
     def enqueue_backfill(self, principal: Principal, topic_id: UUID) -> Job:
         with self.session_factory() as session:
             topic = self._owned_topic(session, principal.user_id, topic_id)
-            active_jobs = session.scalars(
+            queued_jobs = session.scalars(
                 select(Job).where(
                     Job.user_id == principal.user_id,
                     Job.kind == "backfill_topic",
-                    Job.status.in_(("queued", "running")),
+                    Job.status == "queued",
                 )
             ).all()
-            for job in active_jobs:
+            for job in queued_jobs:
                 if (job.payload or {}).get("topic_id") == str(topic.id):
                     return job
         return self.job_service.enqueue(

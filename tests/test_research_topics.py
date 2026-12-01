@@ -149,3 +149,31 @@ def test_timeline_aggregates_multi_viewpoint_video_into_one_node_and_falls_back_
 
     source_only = service.get_timeline(principal, topic_a.id, source_id=source_b.id)
     assert [n.content_id for n in source_only.items] == [content_b.id]
+
+
+def test_update_topic_rescan_enqueues_new_job_when_previous_backfill_is_already_running(
+    engine, principal_factory
+):
+    from src.db.models import Job
+
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    principal = principal_factory()
+    service = ResearchTopicService(factory)
+
+    created = service.create_topic(principal, ResearchTopicCreate(name="旧名", description="旧说明", auto_backfill=True))
+    first_job_id = created.backfill_job_id
+    assert first_job_id is not None
+
+    # Simulate worker already running with old name/description
+    with factory() as session:
+        running = session.get(Job, first_job_id)
+        running.status = "running"
+        session.commit()
+
+    updated = service.update_topic(
+        principal,
+        created.topic.id,
+        ResearchTopicUpdate(name="新名", description="新说明", rescan=True),
+    )
+    assert updated.backfill_job_id is not None
+    assert updated.backfill_job_id != first_job_id

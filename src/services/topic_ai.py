@@ -97,11 +97,30 @@ class TopicAIService:
     ) -> None:
         if not batch_vp_ids or not scoped_topic_ids:
             return
+        live_vp_ids = list(
+            session.scalars(
+                select(Viewpoint.id).where(
+                    Viewpoint.user_id == user_id,
+                    Viewpoint.id.in_(batch_vp_ids),
+                )
+            ).all()
+        )
+        live_topic_ids = list(
+            session.scalars(
+                select(ResearchTopic.id).where(
+                    ResearchTopic.user_id == user_id,
+                    ResearchTopic.id.in_(scoped_topic_ids),
+                )
+            ).all()
+        )
+        if not live_vp_ids or not live_topic_ids:
+            return
+        live_topic_set = set(live_topic_ids)
         existing_rows = session.scalars(
             select(ViewpointTopic).where(
                 ViewpointTopic.user_id == user_id,
-                ViewpointTopic.viewpoint_id.in_(batch_vp_ids),
-                ViewpointTopic.topic_id.in_(scoped_topic_ids),
+                ViewpointTopic.viewpoint_id.in_(live_vp_ids),
+                ViewpointTopic.topic_id.in_(live_topic_ids),
             )
         ).all()
         existing_map = {(row.viewpoint_id, row.topic_id): row for row in existing_rows}
@@ -114,8 +133,10 @@ class TopicAIService:
                 session.delete(row)
 
         # Insert newly matched AI links unless a row already exists (including user exclusions)
-        for vid in batch_vp_ids:
+        for vid in live_vp_ids:
             for tid in matched_by_vp.get(vid, set()):
+                if tid not in live_topic_set:
+                    continue
                 if (vid, tid) in existing_map:
                     continue
                 session.add(

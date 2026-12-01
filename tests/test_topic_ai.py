@@ -257,3 +257,162 @@ def test_synthesize_caches_by_fingerprint_validates_citations_and_recomputes_on_
         synth_provider.bad_id = True
         invalid = client.post(f"/api/v1/research-topics/{topic_id}/synthesize", json={"force": True})
         assert invalid.status_code == 422
+
+
+def test_reanalyze_enqueues_fresh_classify_topics_job_and_reclassifies(
+    engine, principal_factory, content_factory
+):
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    principal = principal_factory()
+    jobs = JobService(factory)
+    content = content_factory(content_type="video", title="重分析测试")
+    _seed_transcript_video(factory, principal, content)
+    topic_id = ResearchTopicService(factory, jobs).create_topic(
+        principal, ResearchTopicCreate(name="财政政策", auto_backfill=False)
+    ).topic.id
+
+    class SimpleAnalyzeProvider:
+        provider = "fake"
+        model = "fake-model"
+
+        def analyze(self, request):
+            return AnalysisResult(
+                summary="摘要",
+                core_takeaway="财政政策仍有空间",
+                viewpoints=[
+                    ViewpointInput(
+                        type="interpretation",
+                        topic_label="财政发力空间",
+                        statement="财政政策仍有发力空间",
+                        evidence=[EvidenceInput(evidence_id="segment:0", quote="财政政策仍有发力空间")],
+                    )
+                ],
+            )
+
+    class AlwaysMatchProvider:
+        provider = "fake"
+        model = "fake-model"
+
+        def classify_topics(self, request):
+            return TopicClassificationResult(
+                assignments=[ViewpointAssignment(viewpoint_id=vp.id, topic_ids=[topic_id]) for vp in request.viewpoints]
+            )
+
+    analysis_service = AnalysisService(factory, provider=SimpleAnalyzeProvider())
+    ai_service = TopicAIService(factory, classification_provider=AlwaysMatchProvider())
+    analyze_handler = AnalyzeHandler(analysis_service, job_service=jobs)
+    classify_handler = ClassifyTopicsHandler(ai_service)
+
+    j1 = jobs.enqueue(principal, "analyze", f"analyze:{content.id}:1", content_id=content.id)
+    analyze_handler(j1)
+    with factory() as session:
+        cjob1 = session.scalar(select(Job).where(Job.kind == "classify_topics"))
+        assert cjob1 is not None
+    classify_handler(cjob1)
+    with factory() as session:
+        stored = session.get(Job, cjob1.id)
+        stored.status = "succeeded"
+        session.commit()
+        assert session.query(ViewpointTopic).filter_by(topic_id=topic_id, excluded=False).count() == 1
+
+    # Re-analyze same video with force=True while topic set is unchanged
+    j2 = jobs.enqueue(principal, "analyze", f"reanalyze:{content.id}:2", content_id=content.id, payload={"force": True})
+    analyze_handler(j2)
+    with factory() as session:
+        cjobs = session.scalars(select(Job).where(Job.kind == "classify_topics").order_by(Job.created_at)).all()
+    assert len(cjobs) == 2
+    classify_handler(cjobs[1])
+    with factory() as session:
+        assert session.query(ViewpointTopic).filter_by(topic_id=topic_id, excluded=False).count() == 1
+
+
+def test_reconcile_batch_skips_deleted_viewpoints_and_deleted_topics_without_fk_error(
+    tmp_path, principal_factory, content_factory
+):
+    from sqlalchemy import create_engine, delete as sa_delete, event
+    from src.db.base import Base
+    from src.db.models import Source, User
+
+    db_engine = create_engine(f"sqlite:///{(tmp_path / 'fk_race.db').as_posix()}")
+
+    @event.listens_for(db_engine, "connect")
+    def _enable_fk(dbapi_connection, _record):
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.close()
+
+    Base.metadata.create_all(db_engine)
+    factory = sessionmaker(bind=db_engine, expire_on_commit=False)
+
+    with factory() as session:
+        user = User(display_name="Local User", is_local=True)
+        session.add(user)
+        session.flush()
+        principal = __import__("src.schemas.auth", fromlist=["Principal"]).Principal(
+            user_id=user.id, display_name=user.display_name
+        )
+        src = Source(platform="bilibili", external_id="s-fk", canonical_url="https://b.test/s", name="博主")
+        session.add(src)
+        session.flush()
+        c1 = __import__("src.db.models", fromlist=["Content"]).Content(
+            source_id=src.id,
+            platform="bilibili",
+            external_id="v1",
+            canonical_url="https://b.test/v1",
+            title="视频1",
+            content_type="video",
+        )
+        c2 = __import__("src.db.models", fromlist=["Content"]).Content(
+            source_id=src.id,
+            platform="bilibili",
+            external_id="v2",
+            canonical_url="https://b.test/v2",
+            title="视频2",
+            content_type="video",
+        )
+        session.add_all([c1, c2])
+        session.flush()
+        session.add_all([LibraryItem(user_id=user.id, content_id=c1.id), LibraryItem(user_id=user.id, content_id=c2.id)])
+        vp1 = persist_viewpoint(session, principal, c1, topic_label="将被删")
+        vp2 = persist_viewpoint(session, principal, c2, topic_label="保留")
+        topic = ResearchTopic(user_id=user.id, name="测试议题", normalized_name="测试议题")
+        session.add(topic)
+        session.commit()
+        vp1_id, vp2_id, topic_id, c1_id, c2_id = vp1.id, vp2.id, topic.id, c1.id, c2.id
+
+    class DeleteMidRunProvider:
+        provider = "fake"
+        model = "fake-model"
+
+        def __init__(self, delete_topic: bool = False):
+            self.delete_topic = delete_topic
+
+        def classify_topics(self, request):
+            if self.delete_topic:
+                ResearchTopicService(factory).delete_topic(principal, topic_id)
+            else:
+                from src.services.content_queries import ContentQueryService
+
+                ContentQueryService(factory).delete_content(principal, c1_id)
+            return TopicClassificationResult(
+                assignments=[
+                    ViewpointAssignment(viewpoint_id=vp.id, topic_ids=[request.topics[0].id])
+                    for vp in request.viewpoints
+                ]
+            )
+
+    # 1) Viewpoint deleted mid-backfill -> must not raise FK IntegrityError; vp2 still linked
+    TopicAIService(factory, classification_provider=DeleteMidRunProvider(delete_topic=False)).backfill_topic(
+        principal, topic_id
+    )
+    with factory() as session:
+        rows = session.scalars(select(ViewpointTopic)).all()
+        assert [r.viewpoint_id for r in rows] == [vp2_id]
+
+    # 2) Topic deleted mid-classify_content -> must not raise FK IntegrityError
+    TopicAIService(factory, classification_provider=DeleteMidRunProvider(delete_topic=True)).classify_content(
+        principal, c2_id
+    )
+    with factory() as session:
+        assert session.scalars(select(ViewpointTopic)).all() == []
+    db_engine.dispose()

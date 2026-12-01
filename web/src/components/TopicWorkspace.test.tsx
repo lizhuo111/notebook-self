@@ -223,4 +223,69 @@ describe("Topic workspace components", () => {
     await user.click(screen.getByRole("button", { name: /\+ 以此新建议题/ }));
     expect(onCreateFromSeed).toHaveBeenCalled();
   });
+
+  it("loads additional pages via next_cursor in both TopicTimelineView and ViewpointPoolView", async () => {
+    const user = userEvent.setup();
+    const page1Timeline: TopicTimelineResponse = {
+      ...sampleTimeline,
+      items: [sampleTimeline.items[0]],
+      next_cursor: "1",
+    };
+    const page2Timeline: TopicTimelineResponse = {
+      ...sampleTimeline,
+      items: [sampleTimeline.items[1]],
+      next_cursor: null,
+    };
+    const getTimeline = vi.spyOn(apiClient, "getResearchTopicTimeline")
+      .mockResolvedValueOnce(page1Timeline)
+      .mockResolvedValueOnce(page2Timeline);
+
+    const page1Pool: PoolVideoPage = {
+      items: [
+        {
+          content_id: "c-1", source_id: "s-1", source_name: "斯温实验室", platform: "bilibili",
+          title: "第一页视频", published_at: "2026-11-30T03:00:00Z", headline: "第一页主观点",
+          has_prediction: false, viewpoint_count: 1, topics: [],
+        },
+      ],
+      next_cursor: "1",
+      total_count: 2,
+      unassigned_count: 2,
+    };
+    const page2Pool: PoolVideoPage = {
+      items: [
+        {
+          content_id: "c-2", source_id: "s-2", source_name: "尖峰苏打", platform: "bilibili",
+          title: "第二页视频", published_at: "2026-10-20T03:00:00Z", headline: "第二页主观点",
+          has_prediction: false, viewpoint_count: 1, topics: [],
+        },
+      ],
+      next_cursor: null,
+      total_count: 2,
+      unassigned_count: 2,
+    };
+    const listPool = vi.spyOn(apiClient, "listPoolVideos")
+      .mockResolvedValueOnce(page1Pool)
+      .mockResolvedValueOnce(page2Pool);
+
+    render(
+      <>
+        <TopicTimelineView topicId="topic-1" onSelectContent={vi.fn()} onOpenPool={vi.fn()} />
+        <ViewpointPoolView onSelectContent={vi.fn()} onAssignContent={vi.fn()} onCreateTopic={vi.fn()} />
+      </>,
+    );
+
+    expect(await screen.findByText("保证金降至80%，理论打开4000亿增量空间")).toBeInTheDocument();
+    expect(await screen.findByText("第一页主观点")).toBeInTheDocument();
+
+    const loadMoreButtons = screen.getAllByRole("button", { name: "加载更多" });
+    expect(loadMoreButtons).toHaveLength(2);
+    await user.click(loadMoreButtons[0]);
+    await user.click(loadMoreButtons[1]);
+
+    expect(await screen.findByText("十月成交放量反映风险偏好回升")).toBeInTheDocument();
+    expect(await screen.findByText("第二页主观点")).toBeInTheDocument();
+    expect(getTimeline).toHaveBeenCalledWith("topic-1", expect.objectContaining({ cursor: "1" }));
+    expect(listPool).toHaveBeenCalledWith(expect.objectContaining({ cursor: "1" }));
+  });
 });

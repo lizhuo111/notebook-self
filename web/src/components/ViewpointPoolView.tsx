@@ -33,6 +33,7 @@ export function ViewpointPoolView({
   const [query, setQuery] = useState("");
   const [page, setPage] = useState<PoolVideoPage | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -60,6 +61,31 @@ export function ViewpointPoolView({
   function submitSearch(event: FormEvent) {
     event.preventDefault();
     setQuery(searchDraft.trim());
+  }
+
+  async function loadMore() {
+    if (!page?.next_cursor || loadingMore) return;
+    setLoadingMore(true);
+    setError(null);
+    try {
+      const next = await apiClient.listPoolVideos({
+        assignment,
+        ...(query ? { q: query } : {}),
+        cursor: page.next_cursor,
+      });
+      setPage((current) => {
+        if (!current) return next;
+        const known = new Set(current.items.map((item) => item.content_id));
+        return {
+          ...next,
+          items: [...current.items, ...next.items.filter((item) => !known.has(item.content_id))],
+        };
+      });
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "更多观点加载失败");
+    } finally {
+      setLoadingMore(false);
+    }
   }
 
   return (
@@ -144,6 +170,17 @@ export function ViewpointPoolView({
             </article>
           ))}
         </div>
+      )}
+
+      {!loading && page?.next_cursor && (
+        <button
+          type="button"
+          className="secondary-button load-more"
+          onClick={() => void loadMore()}
+          disabled={loadingMore}
+        >
+          {loadingMore ? "正在加载…" : "加载更多"}
+        </button>
       )}
     </section>
   );

@@ -48,6 +48,7 @@ export function TopicTimelineView({
 }: TopicTimelineViewProps) {
   const [data, setData] = useState<TopicTimelineResponse | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<"timeline" | "blogger">("timeline");
   const [monthFilter, setMonthFilter] = useState("");
@@ -93,6 +94,32 @@ export function TopicTimelineView({
   }, [topicId, monthFilter, sourceFilter, onlyPredictions, refreshKey]);
 
   useEffect(() => load(), [load]);
+
+  async function loadMore() {
+    if (!data?.next_cursor || loadingMore) return;
+    setLoadingMore(true);
+    setError(null);
+    try {
+      const next = await apiClient.getResearchTopicTimeline(topicId, {
+        ...(monthFilter ? { month: monthFilter } : {}),
+        ...(sourceFilter ? { sourceId: sourceFilter } : {}),
+        ...(onlyPredictions ? { onlyPredictions: true } : {}),
+        cursor: data.next_cursor,
+      });
+      setData((current) => {
+        if (!current) return next;
+        const known = new Set(current.items.map((item) => item.content_id));
+        return {
+          ...next,
+          items: [...current.items, ...next.items.filter((item) => !known.has(item.content_id))],
+        };
+      });
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "更多时间轴节点加载失败");
+    } finally {
+      setLoadingMore(false);
+    }
+  }
 
   async function handleSynthesize(force = false) {
     if (synthesisOpen && synthesis && !force && !synthesis.is_stale) {
@@ -347,6 +374,17 @@ export function TopicTimelineView({
             </section>
           ))}
         </div>
+      )}
+
+      {!loading && data?.next_cursor && (
+        <button
+          type="button"
+          className="secondary-button load-more"
+          onClick={() => void loadMore()}
+          disabled={loadingMore}
+        >
+          {loadingMore ? "正在加载…" : "加载更多"}
+        </button>
       )}
     </section>
   );
