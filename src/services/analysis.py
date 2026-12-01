@@ -94,19 +94,41 @@ class AnalysisService:
 
     def _has_edited_viewpoint(self, principal: Principal, content_id: UUID) -> bool:
         with self.session_factory() as session:
-            return session.scalar(
-                select(Viewpoint.id)
-                .where(
-                    Viewpoint.user_id == principal.user_id,
-                    Viewpoint.content_id == content_id,
-                    Viewpoint.edited_by_user.is_(True),
-                )
-                .limit(1)
-            ) is not None
+            return self._has_manual_customizations_in_session(session, principal.user_id, content_id)
+
+    @staticmethod
+    def _has_manual_customizations_in_session(session: Session, user_id: UUID, content_id: UUID) -> bool:
+        edited = session.scalar(
+            select(Viewpoint.id)
+            .where(
+                Viewpoint.user_id == user_id,
+                Viewpoint.content_id == content_id,
+                Viewpoint.edited_by_user.is_(True),
+            )
+            .limit(1)
+        )
+        if edited is not None:
+            return True
+        manual_topic = session.scalar(
+            select(ViewpointTopic.id)
+            .join(Viewpoint, Viewpoint.id == ViewpointTopic.viewpoint_id)
+            .where(
+                ViewpointTopic.user_id == user_id,
+                Viewpoint.user_id == user_id,
+                Viewpoint.content_id == content_id,
+                ViewpointTopic.assigned_by == "user",
+            )
+            .limit(1)
+        )
+        return manual_topic is not None
 
     @staticmethod
     def _merge(results: list[AnalysisResult]) -> AnalysisResult:
         summaries = [result.summary.strip() for result in results if result.summary.strip()]
+        core_takeaway = next(
+            (result.core_takeaway.strip() for result in results if result.core_takeaway and result.core_takeaway.strip()),
+            None,
+        )
         viewpoints: list[ViewpointInput] = []
         seen = set()
         for result in results:
@@ -123,7 +145,7 @@ class AnalysisService:
                     continue
                 seen.add(key)
                 viewpoints.append(viewpoint.model_copy(update={"position": len(viewpoints)}))
-        return AnalysisResult(summary="\n\n".join(summaries), viewpoints=viewpoints)
+        return AnalysisResult(summary="\n\n".join(summaries), core_takeaway=core_takeaway, viewpoints=viewpoints)
 
     def _validate_evidence(self, evidence: EvidenceInput, records: dict[str, EvidenceRecord]) -> None:
         validate_evidence(evidence, records)
@@ -207,16 +229,8 @@ class AnalysisService:
 
             if get_owned_content(session, principal.user_id, content.id) is None:
                 raise PermissionError("内容已删除或当前用户无权访问，放弃保存分析结果")
-            if not force and session.scalar(
-                select(Viewpoint.id)
-                .where(
-                    Viewpoint.user_id == principal.user_id,
-                    Viewpoint.content_id == content.id,
-                    Viewpoint.edited_by_user.is_(True),
-                )
-                .limit(1)
-            ) is not None:
-                raise EditedAnalysisError("当前观点包含人工修改；只有 force=True 才能替换")
+            if not force and self._has_manual_customizations_in_session(session, principal.user_id, content.id):
+                raise EditedAnalysisError("当前观点包含人工修改或手动议题归属；只有 force=True 才能替换")
             analysis = session.scalar(
                 select(Analysis).where(Analysis.user_id == principal.user_id, Analysis.content_id == content.id)
             )
@@ -225,6 +239,7 @@ class AnalysisService:
                     user_id=principal.user_id,
                     content_id=content.id,
                     summary=result.summary,
+                    core_takeaway=result.core_takeaway,
                     provider=getattr(provider, "provider", provider.__class__.__name__),
                     model=getattr(provider, "model", "unknown"),
                     prompt_version=getattr(provider, "prompt_version", "v1"),
@@ -240,6 +255,7 @@ class AnalysisService:
                 session.execute(delete(Viewpoint).where(Viewpoint.analysis_id == analysis.id))
                 session.flush()
                 analysis.summary = result.summary
+                analysis.core_takeaway = result.core_takeaway
                 analysis.provider = getattr(provider, "provider", provider.__class__.__name__)
                 analysis.model = getattr(provider, "model", "unknown")
                 analysis.prompt_version = getattr(provider, "prompt_version", "v1")

@@ -65,6 +65,7 @@ class ViewpointView(BaseModel):
     edited_by_user: bool
     updated_at: datetime
     evidence: list[EvidenceView]
+    topic_ids: list[UUID] = Field(default_factory=list)
 
 
 class ViewpointComparison(BaseModel):

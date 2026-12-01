@@ -161,6 +161,59 @@ class ContentQueryService:
             .exists(),
         )
 
+    def _batch_topic_ids_by_viewpoint(
+        self,
+        session: Session,
+        user_id: UUID,
+        viewpoint_ids: list[UUID],
+    ) -> dict[UUID, list[UUID]]:
+        if not viewpoint_ids:
+            return {}
+        rows = session.execute(
+            select(ViewpointTopic.viewpoint_id, ViewpointTopic.topic_id)
+            .where(
+                ViewpointTopic.user_id == user_id,
+                ViewpointTopic.viewpoint_id.in_(viewpoint_ids),
+                ViewpointTopic.excluded.is_(False),
+            )
+            .order_by(ViewpointTopic.created_at, ViewpointTopic.id)
+        ).all()
+        mapping: dict[UUID, list[UUID]] = {}
+        for viewpoint_id, topic_id in rows:
+            mapping.setdefault(viewpoint_id, []).append(topic_id)
+        return mapping
+
+    def _batch_active_jobs_by_content(
+        self,
+        session: Session,
+        user_id: UUID,
+        content_ids: list[UUID],
+    ) -> dict[UUID, tuple[str, int | None]]:
+        if not content_ids:
+            return {}
+        jobs = session.scalars(
+            select(Job)
+            .where(
+                Job.user_id == user_id,
+                Job.content_id.in_(content_ids),
+                Job.status.in_(("running", "queued")),
+            )
+            .order_by(case((Job.status == "running", 0), else_=1), Job.created_at.asc())
+        ).all()
+        result: dict[UUID, tuple[str, int | None]] = {}
+        for job in jobs:
+            if job.content_id is None or job.content_id in result:
+                continue
+            snapshot = self.progress_tracker.get(job.id) if job.status == "running" else None
+            if job.status == "running":
+                stage = snapshot.label if snapshot and snapshot.label else RUNNING_STAGE_LABELS.get(job.kind, "正在处理")
+                percent = snapshot.percent if snapshot else None
+            else:
+                stage = QUEUED_STAGE_LABELS.get(job.kind, "等待处理")
+                percent = None
+            result[job.content_id] = (stage, percent)
+        return result
+
     def _list_item(
         self,
         session: Session,
@@ -170,6 +223,8 @@ class ContentQueryService:
         analysis: Analysis | None,
         viewpoints: list[Viewpoint] | None = None,
         evidence_by_viewpoint: dict[UUID, list[Evidence]] | None = None,
+        topic_ids_by_viewpoint: dict[UUID, list[UUID]] | None = None,
+        active_job: tuple[str, int | None] | None = None,
     ) -> ContentListItem:
         if viewpoints is None:
             viewpoints = session.scalars(
@@ -179,6 +234,25 @@ class ContentQueryService:
             ).all()
         if evidence_by_viewpoint is None:
             evidence_by_viewpoint = batch_evidence_by_viewpoint(session, (viewpoint.id for viewpoint in viewpoints))
+        if topic_ids_by_viewpoint is None:
+            topic_ids_by_viewpoint = self._batch_topic_ids_by_viewpoint(
+                session,
+                membership.user_id,
+                [viewpoint.id for viewpoint in viewpoints],
+            )
+        if active_job is None:
+            active_job = self._batch_active_jobs_by_content(
+                session,
+                membership.user_id,
+                [content.id],
+            ).get(content.id)
+        seen_topics: list[UUID] = []
+        seen_topic_set: set[UUID] = set()
+        for viewpoint in viewpoints:
+            for tid in topic_ids_by_viewpoint.get(viewpoint.id, []):
+                if tid not in seen_topic_set:
+                    seen_topic_set.add(tid)
+                    seen_topics.append(tid)
         return ContentListItem(
             id=content.id,
             source_id=source.id,
@@ -192,8 +266,17 @@ class ContentQueryService:
             availability=content.availability,
             availability_reason=content.availability_reason,
             summary=analysis.summary if analysis else None,
+            core_takeaway=analysis.core_takeaway if analysis else None,
+            topic_ids=seen_topics,
+            active_job_stage=(active_job[0] or None) if active_job else None,
+            active_job_progress=active_job[1] if active_job else None,
             viewpoints=[
-                self.viewpoint_service._serialize(session, viewpoint, evidence_by_viewpoint.get(viewpoint.id, []))
+                self.viewpoint_service._serialize(
+                    session,
+                    viewpoint,
+                    evidence_by_viewpoint.get(viewpoint.id, []),
+                    topic_ids_by_viewpoint.get(viewpoint.id, []),
+                )
                 for viewpoint in viewpoints
             ],
             unread=membership.read_at is None,
@@ -250,6 +333,16 @@ class ContentQueryService:
             for viewpoint in viewpoints:
                 viewpoints_by_content.setdefault(viewpoint.content_id, []).append(viewpoint)
             evidence_by_viewpoint = batch_evidence_by_viewpoint(session, (viewpoint.id for viewpoint in viewpoints))
+            topic_ids_by_viewpoint = self._batch_topic_ids_by_viewpoint(
+                session,
+                principal.user_id,
+                [viewpoint.id for viewpoint in viewpoints],
+            )
+            active_jobs_by_content = self._batch_active_jobs_by_content(
+                session,
+                principal.user_id,
+                content_ids,
+            )
             items = [
                 self._list_item(
                     session,
@@ -259,6 +352,8 @@ class ContentQueryService:
                     analysis_by_content.get(content.id),
                     viewpoints_by_content.get(content.id, []),
                     evidence_by_viewpoint,
+                    topic_ids_by_viewpoint,
+                    active_jobs_by_content.get(content.id) or ("", None),
                 )
                 for content, membership, source in rows
             ]
@@ -399,8 +494,19 @@ class ContentQueryService:
                 )
                 .limit(1)
             )
-            if edited is not None and not force:
-                raise EditedAnalysisError("人工修改会被替换；重新分析必须明确使用 force=true")
+            manual_topic = session.scalar(
+                select(ViewpointTopic.id)
+                .join(Viewpoint, Viewpoint.id == ViewpointTopic.viewpoint_id)
+                .where(
+                    ViewpointTopic.user_id == principal.user_id,
+                    Viewpoint.user_id == principal.user_id,
+                    Viewpoint.content_id == content_id,
+                    ViewpointTopic.assigned_by == "user",
+                )
+                .limit(1)
+            )
+            if (edited is not None or manual_topic is not None) and not force:
+                raise EditedAnalysisError("人工修改或手动议题归属会被替换；重新分析必须明确使用 force=true")
             active = session.scalar(
                 select(Job)
                 .where(

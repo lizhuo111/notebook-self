@@ -58,6 +58,7 @@ class ViewpointService:
         session: Session,
         viewpoint: Viewpoint,
         evidence_list: list[Evidence] | None = None,
+        topic_ids: list[UUID] | None = None,
     ) -> ViewpointView:
         evidence = evidence_list if evidence_list is not None else session.scalars(
             select(Evidence)
@@ -83,6 +84,7 @@ class ViewpointService:
             edited_by_user=viewpoint.edited_by_user,
             updated_at=viewpoint.updated_at,
             evidence=[EvidenceView.model_validate(item) for item in evidence],
+            topic_ids=list(topic_ids) if topic_ids is not None else [],
         )
 
     def list_topics(self, principal: Principal, *, limit: int = 50) -> list[TopicSummary]:

@@ -29,6 +29,10 @@ class ContentListItem(BaseModel):
     availability: str
     availability_reason: str | None
     summary: str | None
+    core_takeaway: str | None = None
+    topic_ids: list[UUID] = Field(default_factory=list)
+    active_job_stage: str | None = None
+    active_job_progress: int | None = None
     viewpoints: list[ViewpointView]
     unread: bool
     added_at: datetime
@@ -64,6 +68,7 @@ class AnalysisView(BaseModel):
 
     id: UUID
     summary: str
+    core_takeaway: str | None = None
     provider: str
     model: str
     prompt_version: str

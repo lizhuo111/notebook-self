@@ -207,8 +207,8 @@ def test_content_list_batches_evidence_queries_without_n_plus_one(engine, query_
 
     assert len(page.items) == 10
     assert all(len(item.viewpoints) == 2 and len(item.viewpoints[0].evidence) == 1 for item in page.items)
-    # 1 contents + 1 analyses + 1 viewpoints + 1 batched evidence = 4 queries (not 24).
-    assert len(executed) <= 5
+    # 1 contents + 1 analyses + 1 viewpoints + 1 batched evidence + 1 batched topics + 1 batched jobs = 6 queries (O(1), not N+1).
+    assert len(executed) <= 7
 
 
 def test_delete_content_soft_deletes_cancels_jobs_and_prevents_auto_reingest(
@@ -259,5 +259,165 @@ def test_delete_content_soft_deletes_cancels_jobs_and_prevents_auto_reingest(
     adapter.video = lambda url: make_video_item("vid-del", now)
     source_service.import_video(principal, "https://www.youtube.com/watch?v=vid-del")
     assert [item.id for item in service.list(principal, ContentFilters()).items] == [content.id]
+
+
+def test_reanalyze_blocked_when_manual_topic_assignment_exists_without_force(
+    engine, principal_factory, content_factory
+):
+    from sqlalchemy import select
+    from sqlalchemy.orm import sessionmaker
+
+    from src.db.models import Analysis, LibraryItem, ResearchTopic, Transcript, TranscriptSegment, Viewpoint, ViewpointTopic
+    from src.schemas.analysis import AnalysisResult
+    from src.services.analysis import AnalysisService, EditedAnalysisError
+
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    principal = principal_factory()
+    content = content_factory(content_type="video")
+    with factory() as session:
+        session.add(LibraryItem(user_id=principal.user_id, content_id=content.id))
+        transcript = Transcript(content_id=content.id, text="原文", provider="fake", model="fake")
+        session.add(transcript)
+        session.flush()
+        session.add(TranscriptSegment(transcript_id=transcript.id, index=0, start_ms=0, end_ms=1000, text="原文"))
+        analysis = Analysis(
+            user_id=principal.user_id,
+            content_id=content.id,
+            summary="旧摘要",
+            provider="fake",
+            model="fake",
+            prompt_version="v1",
+            schema_version="v1",
+            input_hash="h" * 64,
+        )
+        session.add(analysis)
+        session.flush()
+        vp = Viewpoint(
+            analysis_id=analysis.id,
+            user_id=principal.user_id,
+            content_id=content.id,
+            type="interpretation",
+            topic_key="topic",
+            topic_label="Topic",
+            statement="旧观点",
+            edited_by_user=False,
+            position=0,
+        )
+        topic = ResearchTopic(user_id=principal.user_id, name="A股流动性", normalized_name="a股流动性")
+        session.add_all([vp, topic])
+        session.flush()
+        session.add(
+            ViewpointTopic(
+                user_id=principal.user_id,
+                viewpoint_id=vp.id,
+                topic_id=topic.id,
+                assigned_by="user",
+                excluded=True,
+            )
+        )
+        session.commit()
+
+    class SimpleProvider:
+        provider = "fake"
+        model = "fake"
+
+        def analyze(self, request):
+            return AnalysisResult(summary="新摘要", core_takeaway="新主观点", viewpoints=[])
+
+    query_service = ContentQueryService(factory)
+    analysis_service = AnalysisService(factory, provider=SimpleProvider())
+
+    with pytest.raises(EditedAnalysisError):
+        query_service.request_reanalysis(principal, content.id, force=False)
+    with pytest.raises(EditedAnalysisError):
+        analysis_service.analyze_content(principal, content.id, force=False)
+
+    analysis_service.analyze_content(principal, content.id, force=True)
+    with factory() as session:
+        assert session.scalars(select(ViewpointTopic)).all() == []
+
+
+def test_content_list_exposes_active_job_stage_progress_and_topic_ids(
+    engine, principal_factory, content_factory
+):
+    from sqlalchemy.orm import sessionmaker
+
+    from src.db.models import Analysis, LibraryItem, ResearchTopic, Viewpoint, ViewpointTopic
+    from src.jobs.progress import JobProgressTracker
+    from src.jobs.service import JobService
+
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    principal = principal_factory()
+    content = content_factory(content_type="video")
+    tracker = JobProgressTracker()
+    jobs = JobService(factory)
+
+    with factory() as session:
+        session.add(LibraryItem(user_id=principal.user_id, content_id=content.id))
+        analysis = Analysis(
+            user_id=principal.user_id,
+            content_id=content.id,
+            summary="摘要",
+            core_takeaway="核心主观点",
+            provider="fake",
+            model="fake",
+            prompt_version="v1",
+            schema_version="v1",
+            input_hash="h" * 64,
+        )
+        session.add(analysis)
+        session.flush()
+        vp = Viewpoint(
+            analysis_id=analysis.id,
+            user_id=principal.user_id,
+            content_id=content.id,
+            type="interpretation",
+            topic_key="k",
+            topic_label="标签",
+            statement="观点",
+            position=0,
+        )
+        topic_active = ResearchTopic(user_id=principal.user_id, name="议题A", normalized_name="议题a")
+        topic_excluded = ResearchTopic(user_id=principal.user_id, name="议题B", normalized_name="议题b")
+        session.add_all([vp, topic_active, topic_excluded])
+        session.flush()
+        session.add_all(
+            [
+                ViewpointTopic(
+                    user_id=principal.user_id,
+                    viewpoint_id=vp.id,
+                    topic_id=topic_active.id,
+                    assigned_by="ai",
+                    excluded=False,
+                ),
+                ViewpointTopic(
+                    user_id=principal.user_id,
+                    viewpoint_id=vp.id,
+                    topic_id=topic_excluded.id,
+                    assigned_by="user",
+                    excluded=True,
+                ),
+            ]
+        )
+        session.commit()
+        active_topic_id = topic_active.id
+
+    job = jobs.enqueue(principal, "transcribe", f"transcribe:{content.id}", content_id=content.id)
+    with factory() as session:
+        stored = session.get(Job, job.id)
+        stored.status = "running"
+        session.commit()
+    tracker.update(job.id, phase="transcribing", label="正在转录", percent=64)
+
+    service = ContentQueryService(factory, job_service=jobs, progress_tracker=tracker)
+    page = service.list(principal, ContentFilters())
+    assert len(page.items) == 1
+    item = page.items[0]
+    assert item.core_takeaway == "核心主观点"
+    assert item.active_job_stage == "正在转录"
+    assert item.active_job_progress == 64
+    assert item.topic_ids == [active_topic_id]
+    assert item.viewpoints[0].topic_ids == [active_topic_id]
+
 
 

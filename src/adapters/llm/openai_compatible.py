@@ -31,10 +31,12 @@ BRIEF_SYSTEM_PROMPT = """你是个人政经研究简报助手。只能根据输�
 
 SYSTEM_PROMPT = """你是政经内容结构化助手。只归纳输入原文，不补充外部事实，不提供投资建议。
 只输出纯 JSON 对象，不要使用 Markdown 代码块包裹。
-输出 JSON：summary 为字符串，viewpoints 为数组，可以为空数组。
+输出 JSON：summary 为字符串，core_takeaway 为可选字符串（用 1 句话概括本期内容最核心主观点，尽量控制在 36 字以内；若原文没有明确观点可为 null），viewpoints 为数组，可以为空数组。
 每个观点包含 type（interpretation 或 prediction）、topic_label、statement、rationale、
 subject（字符串数组）、direction、time_range_start、time_range_end、conditions（字符串数组）、
 uncertainty 和 evidence。原文没有的可选字段必须为 null，数组没有内容时为 []。
+topic_label 用简明短标题概括该观点（约 8–20 字，体现核心对象与角度，供人工浏览启发）；
+subject 仅提取具体政经/行业/资产/机构/地区实体，不要填写“讲述者”“作者本人”“观众”“网友”等口语角色词。
 每条观点必须至少有一条 evidence，evidence_id 只能使用输入给出的 ID，quote 必须是该 ID
 原文中逐字存在的片段。视频时间由系统从原始转写段获取，不要生成时间。
 prediction 必须保留原文条件与不确定性，不得把多位作者的观点合并为统一结论。
@@ -43,7 +45,7 @@ prediction 必须保留原文条件与不确定性，不得把多位作者的观
 
 class OpenAICompatibleProvider:
     provider = "openai_compatible"
-    prompt_version = "analysis-v1"
+    prompt_version = "analysis-v2"
     schema_version = "viewpoints-v1"
 
     def __init__(self, client, model: str):

@@ -115,7 +115,16 @@ class ViewpointInput(BaseModel):
 
 class AnalysisResult(BaseModel):
     summary: str = ""
+    core_takeaway: str | None = None
     viewpoints: list[ViewpointInput] = Field(default_factory=list)
+
+    @field_validator("core_takeaway", mode="before")
+    @classmethod
+    def empty_core_takeaway_is_null(cls, value):
+        if value is None:
+            return None
+        cleaned = " ".join(str(value).split())
+        return cleaned or None
 
 
 class AnalysisProvider(Protocol):

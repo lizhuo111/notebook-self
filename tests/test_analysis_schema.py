@@ -138,3 +138,51 @@ def test_openai_compatible_provider_strips_markdown_json_fences(raw_response):
     assert result.summary == "围栏摘要"
     assert result.viewpoints == []
 
+
+def test_analysis_persists_core_takeaway_and_merges_first_non_empty(engine, principal_factory, content_factory):
+    from sqlalchemy.orm import sessionmaker
+
+    from src.db.models import LibraryItem, Transcript, TranscriptSegment
+    from src.schemas.analysis import AnalysisResult
+    from src.services.analysis import AnalysisService
+    from src.services.content_queries import ContentQueryService
+
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    principal = principal_factory()
+    content = content_factory(content_type="video")
+    with factory() as session:
+        session.add(LibraryItem(user_id=principal.user_id, content_id=content.id))
+        transcript = Transcript(content_id=content.id, text="保证金比例降至80%。", provider="fake", model="fake")
+        session.add(transcript)
+        session.flush()
+        session.add(
+            TranscriptSegment(
+                transcript_id=transcript.id,
+                index=0,
+                start_ms=0,
+                end_ms=3000,
+                text="保证金比例降至80%。",
+            )
+        )
+        session.commit()
+
+    class TakeawayProvider:
+        provider = "fake"
+        model = "fake-model"
+
+        def analyze(self, request):
+            return AnalysisResult(
+                summary="摘要",
+                core_takeaway="保证金降至80%，理论打开4000亿空间",
+                viewpoints=[],
+            )
+
+    service = AnalysisService(factory, provider=TakeawayProvider())
+    analysis = service.analyze_content(principal, content.id)
+    assert analysis.core_takeaway == "保证金降至80%，理论打开4000亿空间"
+
+    detail = ContentQueryService(factory).get_detail(principal, content.id)
+    assert detail.core_takeaway == "保证金降至80%，理论打开4000亿空间"
+    assert detail.analysis is not None
+    assert detail.analysis.core_takeaway == "保证金降至80%，理论打开4000亿空间"
+
