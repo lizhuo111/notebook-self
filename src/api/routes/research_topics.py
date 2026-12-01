@@ -14,15 +14,22 @@ from src.schemas.research_topics import (
     ResearchTopicMutationResponse,
     ResearchTopicUpdate,
     ResearchTopicView,
+    SynthesizeTopicRequest,
+    TopicSynthesisView,
     TopicTimelineResponse,
 )
 from src.services.research_topics import ResearchTopicService
+from src.services.topic_ai import TopicAIService
 
 router = APIRouter(tags=["research-topics"])
 
 
 def get_research_topic_service(request: Request) -> ResearchTopicService:
     return request.app.state.research_topic_service
+
+
+def get_topic_ai_service(request: Request) -> TopicAIService:
+    return request.app.state.topic_ai_service
 
 
 @router.get("/research-topics", response_model=list[ResearchTopicView])
@@ -68,6 +75,17 @@ def backfill_research_topic(
     service: ResearchTopicService = Depends(get_research_topic_service),
 ):
     return JobView.model_validate(service.enqueue_backfill(principal, topic_id))
+
+
+@router.post("/research-topics/{topic_id}/synthesize", response_model=TopicSynthesisView)
+def synthesize_research_topic(
+    topic_id: UUID,
+    payload: SynthesizeTopicRequest | None = None,
+    principal: Principal = Depends(get_current_principal),
+    ai_service: TopicAIService = Depends(get_topic_ai_service),
+):
+    force = payload.force if payload is not None else False
+    return ai_service.synthesize_topic(principal, topic_id, force=force)
 
 
 @router.get("/research-topics/{topic_id}/timeline", response_model=TopicTimelineResponse)

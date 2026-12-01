@@ -22,6 +22,7 @@ from src.services.platform_auth import PlatformAuthService
 from src.services.research_topics import ResearchTopicService
 from src.services.setup import SetupService
 from src.services.sources import SourceService
+from src.services.topic_ai import TopicAIService
 from src.services.viewpoints import ViewpointService
 
 ASSET_SUFFIXES = {".html", ".js", ".css", ".json", ".svg", ".png", ".jpg", ".jpeg", ".webp", ".ico", ".woff", ".woff2", ".map"}
@@ -98,6 +99,7 @@ def create_app(
         app.state.brief_service = services.brief_service
         app.state.batch_service = services.batch_service
         app.state.research_topic_service = services.research_topic_service
+        app.state.topic_ai_service = services.topic_ai_service
         app.dependency_overrides[get_current_principal] = services.principal
     else:
         app.state.setup_service = SetupService()
@@ -110,6 +112,7 @@ def create_app(
         app.state.brief_service = brief_service or BriefService()
         app.state.batch_service = batch_service or BatchService()
         app.state.research_topic_service = ResearchTopicService()
+        app.state.topic_ai_service = TopicAIService()
     app.include_router(sources.router, prefix="/api/v1")
     app.include_router(videos.router, prefix="/api/v1")
     app.include_router(zhihu.router, prefix="/api/v1")

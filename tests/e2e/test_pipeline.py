@@ -43,7 +43,15 @@ def test_start_composes_loopback_api_worker_pool_and_scheduler(tmp_path):
     assert len(calls["workers"]) == 4
     assert {call[2]["name"] for call in calls["workers"]} == {"interactive", "discover", "general", "transcribe-1"}
     assert len({call[0].worker_id for call in calls["workers"]}) == 4
-    assert set(calls["workers"][0][1]) == {"discover", "download", "transcribe", "analyze", "brief"}
+    assert set(calls["workers"][0][1]) == {
+        "discover",
+        "download",
+        "transcribe",
+        "analyze",
+        "classify_topics",
+        "backfill_topic",
+        "brief",
+    }
     assert len(calls["schedulers"]) == 1
     assert calls["servers"][0][1:] == ("127.0.0.1", settings.port)
     assert build_parser().parse_args(["worker"]).command == "worker"

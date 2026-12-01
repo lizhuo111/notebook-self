@@ -24,6 +24,7 @@ from src.jobs.worker import Worker
 from src.pipeline.analyze import AnalyzeHandler
 from src.pipeline.brief import BriefHandler
 from src.pipeline.download import DownloadHandler
+from src.pipeline.topics import BackfillTopicHandler, ClassifyTopicsHandler
 from src.pipeline.transcribe import TranscribeHandler
 from src.schemas.analysis import AnalysisProvider
 from src.schemas.auth import Principal
@@ -40,6 +41,7 @@ from src.services.platform_auth import PlatformAuthService
 from src.services.research_topics import ResearchTopicService
 from src.services.setup import SetupService
 from src.services.sources import SourceService
+from src.services.topic_ai import TopicAIService
 from src.services.transcripts import TranscriptionService
 from src.services.viewpoints import ViewpointService
 
@@ -57,6 +59,7 @@ class ApplicationServices:
     brief_service: BriefService
     batch_service: BatchService
     research_topic_service: ResearchTopicService
+    topic_ai_service: TopicAIService
     media_service: MediaService
     transcription_service: TranscriptionService
     setup_service: SetupService
@@ -134,6 +137,7 @@ def build_services(
     briefs = BriefService(session_factory, brief_provider, jobs, settings.timezone, settings=settings)
     batches = BatchService(session_factory, media, timezone_name=settings.timezone)
     research_topics = ResearchTopicService(session_factory, jobs, timezone_name=settings.timezone)
+    topic_ai = TopicAIService(session_factory, settings=settings)
     setup_service = SetupService(settings)
     platform_auth_service = PlatformAuthService(session_store)
     bilibili_qr_service = BilibiliQRService(session_store)
@@ -148,7 +152,9 @@ def build_services(
         "discover": discover,
         "download": DownloadHandler(media),
         "transcribe": TranscribeHandler(transcription),
-        "analyze": AnalyzeHandler(analysis, progress_tracker),
+        "analyze": AnalyzeHandler(analysis, progress_tracker, jobs),
+        "classify_topics": ClassifyTopicsHandler(topic_ai, progress_tracker),
+        "backfill_topic": BackfillTopicHandler(topic_ai, progress_tracker),
         "brief": BriefHandler(briefs, progress_tracker),
     }
     return ApplicationServices(
@@ -168,6 +174,7 @@ def build_services(
         brief_service=briefs,
         batch_service=batches,
         research_topic_service=research_topics,
+        topic_ai_service=topic_ai,
         media_service=media,
         transcription_service=transcription,
         setup_service=setup_service,
